@@ -299,13 +299,14 @@ type entry struct {
 }
 
 type periodicProbeRound struct {
-	id         uint64
-	generation Generation
-	probeEpoch uint64
-	probeSeq   uint64
-	gateRev    uint64
-	cancel     context.CancelFunc
-	done       chan struct{}
+	id           uint64
+	generation   Generation
+	probeEpoch   uint64
+	probeSeq     uint64
+	gateRev      uint64
+	cancel       context.CancelFunc
+	done         chan struct{}
+	recoveryOnly bool
 }
 
 // Manager aggregates all node states for the UI/API.

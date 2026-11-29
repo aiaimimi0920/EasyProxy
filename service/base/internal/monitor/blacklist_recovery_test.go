@@ -37,7 +37,7 @@ func TestRecoveryHandlerReceivesAcceptedProbePaths(t *testing.T) {
 			case "quorum":
 				_, err = m.ProbeGenerationAtLeast(context.Background(), 0, 1, time.Second)
 			case "background":
-				_, err = m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, true)
+				_, err = m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, generationProbeOptions{background: true})
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -146,7 +146,7 @@ func TestBlacklistedBackgroundHealthRetestIsThrottled(t *testing.T) {
 	var calls atomic.Int32
 	h.SetProbe(func(context.Context) (time.Duration, error) { calls.Add(1); return time.Millisecond, nil })
 	for i := 0; i < 10; i++ {
-		if _, err := m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, true); err != nil {
+		if _, err := m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, generationProbeOptions{background: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestBlacklistedBackgroundHealthRetestIsThrottled(t *testing.T) {
 	h.ref.mu.Lock()
 	h.ref.lastProbeAt = time.Now().Add(-BlacklistRecoveryProbeInterval)
 	h.ref.mu.Unlock()
-	if _, err := m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, true); err != nil {
+	if _, err := m.probeGenerationWithOptions(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), time.Second, generationProbeOptions{background: true}); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 2 {

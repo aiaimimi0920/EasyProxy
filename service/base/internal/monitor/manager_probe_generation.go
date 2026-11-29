@@ -16,6 +16,11 @@ type generationProbeTask struct {
 	probeRevision uint64
 }
 
+type generationProbeOptions struct {
+	background   bool
+	recoveryOnly bool
+}
+
 // ProbeGeneration synchronously probes only entries registered in generation.
 // It owns the full-probe scheduler while running: any periodic round is first
 // invalidated, cancelled, and drained, and new periodic ticks are ignored until
@@ -117,7 +122,7 @@ func (m *Manager) probeGeneration(
 	probeSeq uint64,
 	timeout time.Duration,
 ) (ProbeSummary, error) {
-	return m.probeGenerationWithOptions(ctx, generation, roundID, probeEpoch, probeSeq, timeout, false)
+	return m.probeGenerationWithOptions(ctx, generation, roundID, probeEpoch, probeSeq, timeout, generationProbeOptions{})
 }
 
 func (m *Manager) probeGenerationWithOptions(
@@ -127,7 +132,7 @@ func (m *Manager) probeGenerationWithOptions(
 	probeEpoch uint64,
 	probeSeq uint64,
 	timeout time.Duration,
-	applyAuthCooldown bool,
+	options generationProbeOptions,
 ) (ProbeSummary, error) {
 	summary := ProbeSummary{Generation: generation}
 	if ctx == nil {
@@ -156,6 +161,9 @@ func (m *Manager) probeGenerationWithOptions(
 		entry.mu.RUnlock()
 	}
 	m.mu.RUnlock()
+	if options.recoveryOnly {
+		tasks = blacklistRecoveryProbeTasks(tasks, generation, time.Now())
+	}
 	sortGenerationProbeTasks(tasks)
 	summary.Total = len(tasks)
 	if len(tasks) == 0 {
@@ -163,7 +171,7 @@ func (m *Manager) probeGenerationWithOptions(
 	}
 
 	authCooldown := time.Duration(0)
-	if applyAuthCooldown {
+	if options.background {
 		authCooldown = m.upstreamAuthProbeCooldown()
 	} else {
 		m.resetPeriodicHealthTicker()
@@ -177,7 +185,7 @@ func (m *Manager) probeGenerationWithOptions(
 	var scheduleErr error
 scheduling:
 	for _, task := range tasks {
-		if applyAuthCooldown && (shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
+		if options.background && (shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
 			shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now())) {
 			completed.Add(1)
 			failed.Add(1)
