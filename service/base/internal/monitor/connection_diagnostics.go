@@ -42,12 +42,6 @@ func ClassifyConnectionError(err error) string {
 	if errors.Is(err, ErrUpstreamAuthenticationRequired) {
 		return ConnErrorUpstreamAuth
 	}
-	if errors.Is(err, context.Canceled) {
-		return ConnErrorCanceled
-	}
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
-		return ConnErrorLocalClosed
-	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return ConnErrorDeadlineExceeded
 	}
@@ -64,16 +58,18 @@ func ClassifyConnectionError(err error) string {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return ConnErrorEOF
 	}
+	if errors.Is(err, context.Canceled) {
+		return ConnErrorCanceled
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) {
+		return ConnErrorLocalClosed
+	}
 	lower := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(lower, "i/o timeout"):
 		return ConnErrorIOTimeout
 	case strings.Contains(lower, "context deadline exceeded"):
 		return ConnErrorDeadlineExceeded
-	case strings.Contains(lower, "context canceled"):
-		return ConnErrorCanceled
-	case strings.Contains(lower, "use of closed network connection"):
-		return ConnErrorLocalClosed
 	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "actively refused"):
 		return ConnErrorRefused
 	case strings.Contains(lower, "connection reset") || strings.Contains(lower, "broken pipe") || strings.Contains(lower, "forcibly closed"):
@@ -88,10 +84,7 @@ func ClassifyConnectionError(err error) string {
 // IsNormalCancellation reports whether the caller's parent context was canceled
 // (as opposed to an upstream dial timeout or deadline).
 func IsNormalCancellation(parentCtx context.Context, err error) bool {
-	if parentCtx != nil && errors.Is(parentCtx.Err(), context.Canceled) {
-		return true
-	}
-	return false
+	return parentCtx != nil && parentCtx.Err() == context.Canceled && IsNormalLocalCloseOrCancel(err)
 }
 
 // IsNormalLocalCloseOrCancel reports errors caused by local cancellation or a
@@ -100,8 +93,20 @@ func IsNormalLocalCloseOrCancel(err error) bool {
 	if err == nil {
 		return false
 	}
-	category := ClassifyConnectionError(err)
-	return category == ConnErrorCanceled || category == ConnErrorLocalClosed
+	// A joined transport failure must not be hidden by a cancellation sibling.
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		for _, child := range children {
+			if !IsNormalLocalCloseOrCancel(child) {
+				return false
+			}
+		}
+		return len(children) > 0
+	}
+	if child := errors.Unwrap(err); child != nil {
+		return IsNormalLocalCloseOrCancel(child)
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed)
 }
 
 // ConnLogKey uniquely groups repeated connection errors without storing credentials
@@ -125,14 +130,12 @@ type ConnLogDecision struct {
 type ConnLogFlush struct {
 	Key        ConnLogKey
 	Suppressed uint64
-	LastError  string
 }
 
 type connLogBucket struct {
 	windowStart time.Time
 	lastSeen    time.Time
 	suppressed  uint64
-	lastError   string
 }
 
 // ConnLogAggregator bounds duplicate connection-error log output while always
@@ -168,13 +171,15 @@ func NewConnLogAggregator(window time.Duration, maxKeys int, burstEvery uint64) 
 
 // Observe records one error occurrence and decides whether to emit immediately.
 // First occurrence of any key in a window is always emitted immediately.
-func (a *ConnLogAggregator) Observe(key ConnLogKey, errText string) ConnLogDecision {
+func (a *ConnLogAggregator) Observe(key ConnLogKey) ConnLogDecision {
 	if a == nil {
 		return ConnLogDecision{Emit: true}
 	}
-	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	key.Destination = SafeDiagnosticTarget(key.Destination)
+	key.Member = SafeDiagnosticMember(key.Member)
+	now := a.now()
 
 	if bucket, ok := a.buckets[key]; ok {
 		if now.Sub(bucket.windowStart) >= a.window {
@@ -182,11 +187,9 @@ func (a *ConnLogAggregator) Observe(key ConnLogKey, errText string) ConnLogDecis
 			bucket.windowStart = now
 			bucket.lastSeen = now
 			bucket.suppressed = 0
-			bucket.lastError = errText
 			return ConnLogDecision{Emit: true, Suppressed: suppressed}
 		}
 		bucket.lastSeen = now
-		bucket.lastError = errText
 		if bucket.suppressed+1 >= a.burstEvery {
 			suppressed := bucket.suppressed
 			bucket.suppressed = 0
@@ -200,7 +203,6 @@ func (a *ConnLogAggregator) Observe(key ConnLogKey, errText string) ConnLogDecis
 	a.buckets[key] = &connLogBucket{
 		windowStart: now,
 		lastSeen:    now,
-		lastError:   errText,
 	}
 	return ConnLogDecision{Emit: true, Evicted: evicted}
 }
@@ -210,7 +212,7 @@ func FormatSuppressedSuffix(suppressed uint64) string {
 	if suppressed == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" (suppressed %d identical errors)", suppressed)
+	return fmt.Sprintf(" (suppressed %d similar errors)", suppressed)
 }
 
 func (a *ConnLogAggregator) now() time.Time {
@@ -231,7 +233,7 @@ func (a *ConnLogAggregator) evictIfNeededLocked(now time.Time) []ConnLogFlush {
 	for k, b := range a.buckets {
 		if now.Sub(b.windowStart) >= a.window {
 			if b.suppressed > 0 {
-				flushed = append(flushed, ConnLogFlush{Key: k, Suppressed: b.suppressed, LastError: b.lastError})
+				flushed = append(flushed, ConnLogFlush{Key: k, Suppressed: b.suppressed})
 			}
 			delete(a.buckets, k)
 			continue
@@ -244,7 +246,7 @@ func (a *ConnLogAggregator) evictIfNeededLocked(now time.Time) []ConnLogFlush {
 	}
 	if len(a.buckets) >= a.maxKeys && hasOldest {
 		if b := a.buckets[oldestKey]; b != nil && b.suppressed > 0 {
-			flushed = append(flushed, ConnLogFlush{Key: oldestKey, Suppressed: b.suppressed, LastError: b.lastError})
+			flushed = append(flushed, ConnLogFlush{Key: oldestKey, Suppressed: b.suppressed})
 		}
 		delete(a.buckets, oldestKey)
 	}
@@ -305,7 +307,7 @@ func newConnectionDiagnostics() *connectionDiagnostics {
 	}
 }
 
-func sanitizeDiagnosticTarget(target string) string {
+func SafeDiagnosticTarget(target string) string {
 	cleaned := strings.ToLower(strings.TrimSpace(target))
 	if cleaned == "" {
 		return ""
@@ -313,7 +315,22 @@ func sanitizeDiagnosticTarget(target string) string {
 	if idx := strings.LastIndex(cleaned, "@"); idx >= 0 {
 		cleaned = cleaned[idx+1:]
 	}
-	return cleaned
+	host, port, err := net.SplitHostPort(cleaned)
+	if err != nil || len(host) == 0 || len(host) > 253 || len(port) == 0 || len(port) > 5 ||
+		strings.Trim(port, "0123456789") != "" {
+		return ""
+	}
+	if net.ParseIP(host) == nil && strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func SafeDiagnosticMember(member string) string {
+	if len(member) > 128 || strings.Trim(strings.ToLower(member), "abcdefghijklmnopqrstuvwxyz0123456789._-") != "" {
+		return ""
+	}
+	return member
 }
 
 func (d *connectionDiagnostics) observeFailure(source, member, destination string, err error, allowCoalesce bool) (string, ConnLogDecision) {
@@ -321,15 +338,11 @@ func (d *connectionDiagnostics) observeFailure(source, member, destination strin
 	if category == "" {
 		category = ConnErrorOther
 	}
-	errText := ""
-	if err != nil {
-		errText = err.Error()
-	}
-	destination = sanitizeDiagnosticTarget(destination)
-	member = strings.TrimSpace(member)
-	now := d.aggregator.now()
-
+	destination = SafeDiagnosticTarget(destination)
+	member = SafeDiagnosticMember(member)
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.aggregator.now()
 	d.totalFailures++
 	d.byCategory[category]++
 	if source != "" {
@@ -341,8 +354,6 @@ func (d *connectionDiagnostics) observeFailure(source, member, destination strin
 	if member != "" {
 		d.incrementBoundedLocked(d.members, member, category, now)
 	}
-	d.mu.Unlock()
-
 	if !allowCoalesce {
 		return category, ConnLogDecision{Emit: true}
 	}
@@ -352,11 +363,9 @@ func (d *connectionDiagnostics) observeFailure(source, member, destination strin
 		Member:      member,
 		Destination: destination,
 	}
-	decision := d.aggregator.Observe(key, errText)
+	decision := d.aggregator.Observe(key)
 	if !decision.Emit {
-		d.mu.Lock()
 		d.suppressedLogs++
-		d.mu.Unlock()
 	}
 	return category, decision
 }

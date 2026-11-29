@@ -12,10 +12,21 @@ import (
 
 	"easy_proxies/internal/monitor"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
+
+func TestPoolLeavesConnectionLifecycleToRouter(t *testing.T) {
+	out := any((*poolOutbound)(nil))
+	if _, ok := out.(adapter.ConnectionHandlerEx); ok {
+		t.Fatal("pool intercepted TCP lifecycle")
+	}
+	if _, ok := out.(adapter.PacketConnectionHandlerEx); ok {
+		t.Fatal("pool intercepted UDP lifecycle")
+	}
+}
 
 type capturePoolLogger struct {
 	log.ContextLogger

@@ -31,6 +31,9 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if ctx.Err() != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
 			if monitor.IsNormalCancellation(parentCtx, ctx.Err()) && p.monitor != nil {
 				p.monitor.RecordConnectionCanceled("pool_dial")
 			}
@@ -73,10 +76,9 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 				if p.monitor != nil {
 					p.monitor.RecordConnectionCanceled("pool_dial")
 				}
-				p.logger.Debug("dial canceled for ", dst, " via ", p.memberName(member), " [", network, "]: ", err)
 				return nil, parentCtx.Err()
 			}
-			if hasSelectionTiers(directive) && ctx.Err() != nil {
+			if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
 				p.observeDialBudgetExceeded(member, dst, ctx.Err())
 				return nil, ctx.Err()
 			}
@@ -94,10 +96,10 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 		return p.wrapConn(conn, member, network, dst), nil
 	}
 
-	if monitor.IsNormalCancellation(parentCtx, parentCtx.Err()) {
+	if lastErr == nil && monitor.IsNormalCancellation(parentCtx, parentCtx.Err()) {
 		return nil, parentCtx.Err()
 	}
-	if hasSelectionTiers(directive) && ctx.Err() != nil {
+	if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
 		return nil, ctx.Err()
 	}
 	if lastErr != nil {
@@ -125,6 +127,9 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if ctx.Err() != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
 			if monitor.IsNormalCancellation(parentCtx, ctx.Err()) && p.monitor != nil {
 				p.monitor.RecordConnectionCanceled("pool_dial")
 			}
@@ -164,10 +169,9 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 				if p.monitor != nil {
 					p.monitor.RecordConnectionCanceled("pool_dial")
 				}
-				p.logger.Debug("packet dial canceled for ", dst, " via ", p.memberName(member), " [udp]: ", err)
 				return nil, parentCtx.Err()
 			}
-			if hasSelectionTiers(directive) && ctx.Err() != nil {
+			if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
 				p.observeDialBudgetExceeded(member, dst, ctx.Err())
 				return nil, ctx.Err()
 			}
@@ -185,10 +189,10 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 		return p.wrapPacketConn(conn, member, dst), nil
 	}
 
-	if monitor.IsNormalCancellation(parentCtx, parentCtx.Err()) {
+	if lastErr == nil && monitor.IsNormalCancellation(parentCtx, parentCtx.Err()) {
 		return nil, parentCtx.Err()
 	}
-	if hasSelectionTiers(directive) && ctx.Err() != nil {
+	if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
 		return nil, ctx.Err()
 	}
 	if lastErr != nil {

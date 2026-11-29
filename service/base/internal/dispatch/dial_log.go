@@ -39,19 +39,24 @@ func (l *dialFailureLogger) warnDialFailure(
 	if monitor.IsNormalCancellation(ctx, err) {
 		return
 	}
-	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	target := monitor.SafeDiagnosticTarget(net.JoinHostPort(host, strconv.Itoa(int(port))))
+	category := monitor.ClassifyConnectionError(err)
+	if category == monitor.ConnErrorOther {
+		logger.Warnf("%s %s [%s] dial failed: %s", prefix, target, policy, category)
+		return
+	}
 	decision := l.aggregator().Observe(monitor.ConnLogKey{
-		Source:      prefix,
-		Category:    monitor.ClassifyConnectionError(err),
+		Source:      prefix + " [" + string(policy) + "]",
+		Category:    category,
 		Destination: target,
-	}, err.Error())
+	})
 	for _, item := range decision.Evicted {
 		if item.Suppressed > 0 {
-			logger.Warnf("%s %s summary%s: %s", item.Key.Source, item.Key.Destination, monitor.FormatSuppressedSuffix(item.Suppressed), item.LastError)
+			logger.Warnf("%s %s summary%s: %s", item.Key.Source, item.Key.Destination, monitor.FormatSuppressedSuffix(item.Suppressed), item.Key.Category)
 		}
 	}
 	if !decision.Emit {
 		return
 	}
-	logger.Warnf("%s %s [%s] dial failed%s: %v", prefix, target, policy, monitor.FormatSuppressedSuffix(decision.Suppressed), err)
+	logger.Warnf("%s %s [%s] dial failed%s: %s", prefix, target, policy, monitor.FormatSuppressedSuffix(decision.Suppressed), category)
 }

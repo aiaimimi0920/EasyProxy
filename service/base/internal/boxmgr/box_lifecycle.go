@@ -37,16 +37,16 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		return nil, fmt.Errorf("build sing-box options: %w", err)
 	}
 
-	inboundRegistry := wrapInboundRegistry(include.InboundRegistry())
+	inboundRegistry := include.InboundRegistry()
+	registerAuthRedactingInbounds(inboundRegistry)
 	outboundRegistry := include.OutboundRegistry()
 	pool.Register(outboundRegistry)
 	gatewayroute.Register(outboundRegistry)
-	wrappedOutboundRegistry := wrapOutboundRegistry(outboundRegistry)
 	endpointRegistry := include.EndpointRegistry()
 	dnsRegistry := include.DNSTransportRegistry()
 	serviceRegistry := include.ServiceRegistry()
 
-	boxCtx := box.Context(ctx, inboundRegistry, wrappedOutboundRegistry, endpointRegistry, dnsRegistry, serviceRegistry)
+	boxCtx := box.Context(ctx, inboundRegistry, outboundRegistry, endpointRegistry, dnsRegistry, serviceRegistry)
 	boxCtx = monitor.ContextWith(boxCtx, m.monitorMgr)
 	boxCtx = gatewayroute.WithTotals(boxCtx, &m.gatewayTotals)
 	if m.profiles != nil {

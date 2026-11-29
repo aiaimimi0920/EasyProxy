@@ -14,8 +14,6 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
-	sboutbound "github.com/sagernet/sing-box/adapter/outbound"
-	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
@@ -40,7 +38,7 @@ func (l *captureInboundLogger) DebugContext(_ context.Context, args ...any) {
 	l.mu.Unlock()
 }
 
-func TestHTTPInboundGuardDowngradesNormalEOFAndCoalescesRepeatedTimeouts(t *testing.T) {
+func TestHTTPInboundPreservesPeerCloseAndCoalescesRepeatedTimeouts(t *testing.T) {
 	mgr, err := monitor.NewManager(monitor.Config{})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -58,18 +56,16 @@ func TestHTTPInboundGuardDowngradesNormalEOFAndCoalescesRepeatedTimeouts(t *test
 	}
 	injectable := instance.(adapter.TCPInjectableInbound)
 
-	// 1) Synthetic client connects and closes immediately (normal EOF) -> Debug only, no Error.
+	// Without caller cancellation, preserve the upstream handshake error.
 	serverConn, clientConn := net.Pipe()
 	_ = clientConn.Close()
 	injectable.NewConnectionEx(ctx, serverConn, adapter.InboundContext{Source: M.ParseSocksaddr("127.0.0.1:41001")}, nil)
 	_ = serverConn.Close()
 
-	if len(logger.errors) != 0 {
-		t.Fatalf("normal client EOF logged as ERROR: %v", logger.errors)
+	if len(logger.errors) != 1 {
+		t.Fatalf("peer close disappeared: %v", logger.errors)
 	}
-	if len(logger.debugs) == 0 {
-		t.Fatal("normal client EOF was not logged at DEBUG")
-	}
+	logger.errors = nil
 
 	// 2) Repeated real synthetic TCP read i/o timeouts -> 1st logged at ERROR, repeats coalesced.
 	for i := 0; i < 4; i++ {
@@ -99,13 +95,13 @@ func TestHTTPInboundGuardDowngradesNormalEOFAndCoalescesRepeatedTimeouts(t *test
 	if len(logger.errors) != 1 {
 		t.Fatalf("expected 1 emitted ERROR for 4 identical inbound timeouts, got %d: %v", len(logger.errors), logger.errors)
 	}
-	if !strings.Contains(logger.errors[0], "i/o timeout") {
+	if !strings.Contains(logger.errors[0], monitor.ConnErrorIOTimeout) {
 		t.Fatalf("first inbound error lost timeout context: %q", logger.errors[0])
 	}
 
 	diag := mgr.ConnectionDiagnostics()
-	if diag.CancelledIgnored != 1 || diag.CancelledBySource["inbound_http"] != 1 {
-		t.Fatalf("expected 1 normal inbound_http cancellation, got %+v", diag)
+	if diag.CancelledIgnored != 0 {
+		t.Fatalf("peer close classified as caller cancellation: %+v", diag)
 	}
 	if diag.TotalFailures != 4 || diag.SuppressedLogs != 3 || diag.BySource["inbound_http"] != 4 || diag.ByCategory[monitor.ConnErrorIOTimeout] != 4 {
 		t.Fatalf("unexpected inbound diagnostics: %+v", diag)
@@ -123,55 +119,5 @@ func TestHTTPInboundGuardDowngradesNormalEOFAndCoalescesRepeatedTimeouts(t *test
 		if strings.Contains(msg, "secret-value") || !strings.Contains(msg, "[REDACTED]") {
 			t.Fatalf("auth failure was not redacted: %q", msg)
 		}
-	}
-}
-
-func TestWrappedRegistriesGuardInboundAndOutboundLoggers(t *testing.T) {
-	mgr, err := monitor.NewManager(monitor.Config{})
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Stop()
-
-	ctx := monitor.ContextWith(context.Background(), mgr)
-	inReg := wrapInboundRegistry(include.InboundRegistry())
-	inLogger := &captureInboundLogger{ContextLogger: log.NewNOPFactory().Logger()}
-	inInst, err := inReg.Create(ctx, nil, inLogger, "http-in", "http", &option.HTTPMixedInboundOptions{})
-	if err != nil {
-		t.Fatalf("wrapped inbound Create: %v", err)
-	}
-	serverConn, clientConn := net.Pipe()
-	_ = clientConn.Close()
-	inInst.(adapter.TCPInjectableInbound).NewConnectionEx(ctx, serverConn, adapter.InboundContext{Source: M.ParseSocksaddr("127.0.0.1:41010")}, nil)
-	_ = serverConn.Close()
-	if len(inLogger.errors) != 0 {
-		t.Fatalf("wrapped inbound registry logged normal EOF as ERROR: %v", inLogger.errors)
-	}
-	if diag := mgr.ConnectionDiagnostics(); diag.CancelledBySource["inbound_http"] != 1 {
-		t.Fatalf("wrapped inbound registry did not record normal EOF cancellation: %+v", diag)
-	}
-
-	baseOutReg := sboutbound.NewRegistry()
-	var capturedLogger log.ContextLogger
-	sboutbound.Register[struct{}](baseOutReg, "fake-proto", func(_ context.Context, _ adapter.Router, l log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
-		capturedLogger = l
-		return nil, nil
-	})
-	outReg := wrapOutboundRegistry(baseOutReg)
-	outLogger := &captureInboundLogger{ContextLogger: log.NewNOPFactory().Logger()}
-	if _, err := outReg.CreateOutbound(ctx, nil, outLogger, "proto-node-1", "fake-proto", &struct{}{}); err != nil {
-		t.Fatalf("wrapped outbound CreateOutbound(fake-proto): %v", err)
-	}
-	if capturedLogger == nil {
-		t.Fatal("wrapped outbound did not pass logger to constructor")
-	}
-	for i := 0; i < 3; i++ {
-		capturedLogger.ErrorContext(ctx, errors.New("dial tcp 203.0.113.2:443: i/o timeout"))
-	}
-	if len(outLogger.errors) != 1 {
-		t.Fatalf("wrapped protocol outbound should coalesce duplicate timeouts to 1 ERROR, got %d: %v", len(outLogger.errors), outLogger.errors)
-	}
-	if diag := mgr.ConnectionDiagnostics(); diag.BySource["outbound_fake-proto"] != 3 || diag.SuppressedLogs != 2 {
-		t.Fatalf("wrapped protocol outbound did not record diagnostics: %+v", diag)
 	}
 }

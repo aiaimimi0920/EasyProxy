@@ -9,7 +9,6 @@ import (
 
 	"easy_proxies/internal/config"
 	"easy_proxies/internal/geoip"
-	"easy_proxies/internal/monitor"
 	"easy_proxies/internal/outbound/pool"
 	"easy_proxies/internal/outbound/profileselect"
 	"easy_proxies/internal/routerule"
@@ -19,7 +18,6 @@ import (
 	"github.com/sagernet/sing-box/common/dialer"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
-	"github.com/sagernet/sing-box/route"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -78,7 +76,6 @@ type routeOutbound struct {
 	provider        *routerule.ProviderManager
 	direct          adapter.Outbound
 	pool            adapter.Outbound
-	connMgr         *route.ConnectionManager
 	resolveUDP      func(context.Context, M.Socksaddr) (M.Socksaddr, netip.Addr, error)
 
 	activeCount atomic.Int64
@@ -119,15 +116,13 @@ func (r *routeOutbound) trackConn(network string, conn net.Conn) net.Conn {
 
 var _ adapter.Lifecycle = (*routeOutbound)(nil)
 var _ dialer.PacketDialerWithDestination = (*routeOutbound)(nil)
-var _ adapter.ConnectionHandlerEx = (*routeOutbound)(nil)
-var _ adapter.PacketConnectionHandlerEx = (*routeOutbound)(nil)
 
 // Register wires the gateway route outbound into sing-box.
 func Register(registry *sboutbound.Registry) {
 	sboutbound.Register[Options](registry, Type, newRoute)
 }
 
-func newRoute(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options Options) (adapter.Outbound, error) {
+func newRoute(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options Options) (adapter.Outbound, error) {
 	manager := service.FromContext[adapter.OutboundManager](ctx)
 	if manager == nil {
 		return nil, E.New("missing outbound manager in context")
@@ -139,26 +134,25 @@ func newRoute(ctx context.Context, _ adapter.Router, logger log.ContextLogger, t
 	if strings.TrimSpace(options.PoolTag) != "" {
 		dependencies = append(dependencies, options.PoolTag)
 	}
-	r := &routeOutbound{
+	route := &routeOutbound{
 		Totals:          totalsFrom(ctx),
 		Adapter:         sboutbound.NewAdapter(Type, tag, []string{N.NetworkTCP, N.NetworkUDP}, dependencies),
 		manager:         manager,
 		sharedSelection: pool.SharedSelectionFrom(ctx),
 		options:         options,
 		ctx:             ctx,
-		connMgr:         route.NewConnectionManager(monitor.NewCoreConnLogger(logger, "core_gateway_conn", "", monitor.FromContext(ctx))),
 	}
-	r.engine = routerule.New(nil, routerule.NormalizePolicy(options.FinalPolicy), nil)
-	r.applyRules(nil)
-	r.admission = profileselect.AdmissionFrom(ctx)
+	route.engine = routerule.New(nil, routerule.NormalizePolicy(options.FinalPolicy), nil)
+	route.applyRules(nil)
+	route.admission = profileselect.AdmissionFrom(ctx)
 	if options.DeviceProfiles {
-		r.profiles = profileselect.FromContext(ctx)
+		route.profiles = profileselect.FromContext(ctx)
 	}
 	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
 	dnsTransportManager := service.FromContext[adapter.DNSTransportManager](ctx)
 	if dnsRouter != nil && dnsTransportManager != nil && dnsTransportManager.Default() != nil {
 		dnsTransport := dnsTransportManager.Default()
-		r.resolveUDP = func(ctx context.Context, destination M.Socksaddr) (M.Socksaddr, netip.Addr, error) {
+		route.resolveUDP = func(ctx context.Context, destination M.Socksaddr) (M.Socksaddr, netip.Addr, error) {
 			addresses, err := dnsRouter.Lookup(ctx, destination.Fqdn, adapter.DNSQueryOptions{
 				Transport: dnsTransport,
 				Strategy:  udpLookupStrategy(ctx),
@@ -173,7 +167,7 @@ func newRoute(ctx context.Context, _ adapter.Router, logger log.ContextLogger, t
 			return M.SocksaddrFrom(address, destination.Port), address, nil
 		}
 	}
-	return r, nil
+	return route, nil
 }
 
 func (r *routeOutbound) Start(stage adapter.StartStage) error {
@@ -196,9 +190,6 @@ func (r *routeOutbound) Start(stage adapter.StartStage) error {
 }
 
 func (r *routeOutbound) Close() error {
-	if r.connMgr != nil {
-		_ = r.connMgr.Close()
-	}
 	if r.provider != nil {
 		r.provider.Stop()
 	}
@@ -207,20 +198,6 @@ func (r *routeOutbound) Close() error {
 		return r.geo.Close()
 	}
 	return nil
-}
-
-func (r *routeOutbound) NewConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	if r.connMgr == nil {
-		r.connMgr = route.NewConnectionManager(monitor.NewCoreConnLogger(nil, "core_gateway_conn", "", nil))
-	}
-	r.connMgr.NewConnection(ctx, r, conn, metadata, onClose)
-}
-
-func (r *routeOutbound) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	if r.connMgr == nil {
-		r.connMgr = route.NewConnectionManager(monitor.NewCoreConnLogger(nil, "core_gateway_conn", "", nil))
-	}
-	r.connMgr.NewPacketConnection(ctx, r, conn, metadata, onClose)
 }
 
 func (r *routeOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

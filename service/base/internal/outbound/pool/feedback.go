@@ -30,6 +30,7 @@ func (p *poolOutbound) recordFailure(member *memberState, network string, cause 
 }
 
 func (p *poolOutbound) observeFailureLog(source, memberTag, destination string, cause error, allowCoalesce bool) monitor.ConnLogDecision {
+	allowCoalesce = allowCoalesce && monitor.ClassifyConnectionError(cause) != monitor.ConnErrorOther
 	if p.monitor != nil {
 		_, decision := p.monitor.ObserveConnectionFailure(source, memberTag, destination, cause, allowCoalesce)
 		p.logEvictedSuppressed(decision.Evicted)
@@ -44,16 +45,12 @@ func (p *poolOutbound) observeFailureLog(source, memberTag, destination string, 
 	}
 	agg := p.fallbackLogAgg
 	p.fallbackLogMu.Unlock()
-	errText := ""
-	if cause != nil {
-		errText = cause.Error()
-	}
 	decision := agg.Observe(monitor.ConnLogKey{
 		Source:      source,
 		Category:    monitor.ClassifyConnectionError(cause),
 		Member:      memberTag,
 		Destination: destination,
-	}, errText)
+	})
 	p.logEvictedSuppressed(decision.Evicted)
 	return decision
 }
@@ -76,8 +73,6 @@ func (p *poolOutbound) logEvictedSuppressed(evicted []monitor.ConnLogFlush) {
 			" destination=",
 			item.Key.Destination,
 			monitor.FormatSuppressedSuffix(item.Suppressed),
-			": ",
-			item.LastError,
 		)
 	}
 }
@@ -91,22 +86,23 @@ func (p *poolOutbound) observeDialBudgetExceeded(member *memberState, destinatio
 	if decision.Emit && p.logger != nil {
 		p.logger.Warn(
 			"proxy ",
-			memberTag,
+			monitor.SafeDiagnosticMember(memberTag),
 			" dial budget exceeded on ",
-			destination,
+			monitor.SafeDiagnosticTarget(destination),
 			monitor.FormatSuppressedSuffix(decision.Suppressed),
 			": ",
-			cause,
+			monitor.ClassifyConnectionError(cause),
 		)
 	}
 }
 
 func (p *poolOutbound) recordFailureWithSource(member *memberState, network string, cause error, destination, source string) {
 	cause = upstreamProxyError(member.outbound, cause)
+	label, target, category := monitor.SafeDiagnosticMember(member.tag), monitor.SafeDiagnosticTarget(destination), monitor.ClassifyConnectionError(cause)
 	if member.shared == nil {
-		decision := p.observeFailureLog(source, member.tag, destination, cause, true)
+		decision := p.observeFailureLog(source, member.tag, destination, cause, !errors.Is(cause, monitor.ErrUpstreamAuthenticationRequired))
 		if decision.Emit {
-			p.logger.Warn("proxy ", member.tag, " failure (no shared state)", monitor.FormatSuppressedSuffix(decision.Suppressed), ": ", cause)
+			p.logger.Warn("proxy ", label, " failure (no shared state)", monitor.FormatSuppressedSuffix(decision.Suppressed), ": ", category)
 		}
 		return
 	}
@@ -128,12 +124,12 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 				if decision.Emit {
 					p.logger.Info(
 						"destination ",
-						destination,
+						target,
 						" failed across multiple proxies; skipping node penalty for ",
-						member.tag,
+						label,
 						monitor.FormatSuppressedSuffix(decision.Suppressed),
 						": ",
-						cause,
+						category,
 					)
 				}
 				return
@@ -152,17 +148,17 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 				if decision.Emit {
 					p.logger.Warn(
 						"proxy ",
-						member.tag,
+						label,
 						" single-destination failure ",
 						heldCount,
 						"/",
 						p.options.FailureThreshold,
 						" on ",
-						destination,
+						target,
 						" (verifying node health before blacklist)",
 						monitor.FormatSuppressedSuffix(decision.Suppressed),
 						": ",
-						cause,
+						category,
 					)
 				}
 				p.verifySingleDestMemberHealth(registry, member, network, cause, destination)
@@ -179,9 +175,9 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 	}
 	suffix := monitor.FormatSuppressedSuffix(decision.Suppressed)
 	if blacklisted {
-		p.logger.Warn("proxy ", member.tag, " blacklisted for ", p.options.BlacklistDuration, suffix, ": ", cause)
+		p.logger.Warn("proxy ", label, " blacklisted for ", p.options.BlacklistDuration, suffix, ": ", category)
 	} else {
-		p.logger.Warn("proxy ", member.tag, " failure ", failures, "/", p.options.FailureThreshold, suffix, ": ", cause)
+		p.logger.Warn("proxy ", label, " failure ", failures, "/", p.options.FailureThreshold, suffix, ": ", category)
 	}
 }
 

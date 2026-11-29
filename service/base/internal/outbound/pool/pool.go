@@ -3,7 +3,6 @@ package pool
 import (
 	"context"
 	"math/rand"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +14,6 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
-	"github.com/sagernet/sing-box/route"
 	E "github.com/sagernet/sing/common/exceptions"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
@@ -94,17 +92,11 @@ type poolOutbound struct {
 	rng            *rand.Rand
 	rngMu          sync.Mutex // protects rng for random mode
 	monitor        *monitor.Manager
-	connMgr        *route.ConnectionManager
 	fallbackLogMu  sync.Mutex
 	fallbackLogAgg *monitor.ConnLogAggregator
 	candidatesPool sync.Pool
 	sticky         *stickyState
 }
-
-var (
-	_ adapter.ConnectionHandlerEx       = (*poolOutbound)(nil)
-	_ adapter.PacketConnectionHandlerEx = (*poolOutbound)(nil)
-)
 
 func newPool(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options Options) (adapter.Outbound, error) {
 	if len(options.Members) == 0 {
@@ -127,7 +119,6 @@ func newPool(ctx context.Context, _ adapter.Router, logger log.ContextLogger, ta
 		mode:            normalized.Mode,
 		rng:             rand.New(rand.NewSource(time.Now().UnixNano())),
 		monitor:         monitorMgr,
-		connMgr:         route.NewConnectionManager(monitor.NewCoreConnLogger(logger, "core_pool_conn", "", monitorMgr)),
 		candidatesPool: sync.Pool{
 			New: func() any {
 				return make([]*memberState, 0, memberCount)
@@ -302,33 +293,6 @@ func (p *poolOutbound) memberName(member *memberState) string {
 		return meta.Name
 	}
 	return member.tag
-}
-
-func (p *poolOutbound) Close() error {
-	if p == nil || p.connMgr == nil {
-		return nil
-	}
-	return p.connMgr.Close()
-}
-
-func (p *poolOutbound) NewConnectionEx(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	p.connectionManager().NewConnection(ctx, p, conn, metadata, onClose)
-}
-
-func (p *poolOutbound) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	p.connectionManager().NewPacketConnection(ctx, p, conn, metadata, onClose)
-}
-
-func (p *poolOutbound) connectionManager() *route.ConnectionManager {
-	if p.connMgr != nil {
-		return p.connMgr
-	}
-	p.fallbackLogMu.Lock()
-	defer p.fallbackLogMu.Unlock()
-	if p.connMgr == nil {
-		p.connMgr = route.NewConnectionManager(monitor.NewCoreConnLogger(p.logger, "core_pool_conn", "", p.monitor))
-	}
-	return p.connMgr
 }
 
 // StickySnapshot exposes the current stable-bucket and session affinity state

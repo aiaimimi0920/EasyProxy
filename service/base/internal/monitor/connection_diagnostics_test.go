@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -68,6 +70,11 @@ func TestClassifyConnectionErrorWithSyntheticSocketTimeoutAndRefused(t *testing.
 	if !IsNormalCancellation(canceledCtx, context.Canceled) {
 		t.Fatal("canceled parent context must be treated as normal cancellation")
 	}
+	for _, fault := range []error{context.DeadlineExceeded, timeoutErr, io.EOF, io.ErrClosedPipe, syscall.ECONNRESET, errors.New("remote: context canceled"), errors.Join(context.Canceled, syscall.EPIPE)} {
+		if IsNormalCancellation(canceledCtx, fault) || IsNormalLocalCloseOrCancel(fault) {
+			t.Fatalf("masked independent fault: %v", fault)
+		}
+	}
 	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer deadlineCancel()
 	if IsNormalCancellation(deadlineCtx, context.DeadlineExceeded) {
@@ -91,32 +98,32 @@ func TestConnLogAggregatorPreservesFirstBurstCountsRolloverAndBounds(t *testing.
 
 	keyA := ConnLogKey{Source: "pool_dial", Category: ConnErrorIOTimeout, Member: "n1", Destination: "a.example:443"}
 	// 1st hit: always emitted immediately with 0 suppressed.
-	d1 := agg.Observe(keyA, "dial tcp: i/o timeout")
+	d1 := agg.Observe(keyA)
 	if !d1.Emit || d1.Suppressed != 0 {
 		t.Fatalf("first hit = %+v, want emit with 0 suppressed", d1)
 	}
 	// Hits 2..4: suppressed (3 suppressed).
 	for i := 0; i < 3; i++ {
-		d := agg.Observe(keyA, "dial tcp: i/o timeout")
+		d := agg.Observe(keyA)
 		if d.Emit {
 			t.Fatalf("duplicate hit %d should be suppressed, got %+v", i+2, d)
 		}
 	}
 	// Hit 5: burst checkpoint (burstEvery=4) emits with exact suppressed=3.
-	d5 := agg.Observe(keyA, "dial tcp: i/o timeout")
+	d5 := agg.Observe(keyA)
 	if !d5.Emit || d5.Suppressed != 3 {
 		t.Fatalf("burst checkpoint = %+v, want emit with suppressed=3", d5)
 	}
 
 	// Hit 6..7 suppressed, then window rollover emits suppressed=2.
-	if d := agg.Observe(keyA, "dial tcp: i/o timeout"); d.Emit {
+	if d := agg.Observe(keyA); d.Emit {
 		t.Fatalf("hit 6 should suppress: %+v", d)
 	}
-	if d := agg.Observe(keyA, "dial tcp: i/o timeout"); d.Emit {
+	if d := agg.Observe(keyA); d.Emit {
 		t.Fatalf("hit 7 should suppress: %+v", d)
 	}
 	now = now.Add(31 * time.Second)
-	d8 := agg.Observe(keyA, "dial tcp: i/o timeout")
+	d8 := agg.Observe(keyA)
 	if !d8.Emit || d8.Suppressed != 2 {
 		t.Fatalf("window rollover = %+v, want emit with suppressed=2", d8)
 	}
@@ -124,13 +131,13 @@ func TestConnLogAggregatorPreservesFirstBurstCountsRolloverAndBounds(t *testing.
 	// Bounded capacity (maxKeys=2): adding keyB then keyC must evict oldest and flush pending suppressed count.
 	now = now.Add(time.Second)
 	keyB := ConnLogKey{Source: "pool_dial", Category: ConnErrorIOTimeout, Member: "n2", Destination: "b.example:443"}
-	_ = agg.Observe(keyB, "timeout B")
-	_ = agg.Observe(keyA, "timeout A suppressed before eviction") // keyA has 1 suppressed, lastSeen now+1s
+	_ = agg.Observe(keyB)
+	_ = agg.Observe(keyA) // keyA has 1 suppressed, lastSeen now+1s
 	now = now.Add(time.Second)
-	_ = agg.Observe(keyB, "timeout B suppressed") // keyB has lastSeen now+2s (newer than keyA)
+	_ = agg.Observe(keyB) // keyB has lastSeen now+2s (newer than keyA)
 
 	keyC := ConnLogKey{Source: "pool_dial", Category: ConnErrorIOTimeout, Member: "n3", Destination: "c.example:443"}
-	dc := agg.Observe(keyC, "timeout C")
+	dc := agg.Observe(keyC)
 	if !dc.Emit {
 		t.Fatalf("new keyC should emit immediately: %+v", dc)
 	}
@@ -160,10 +167,20 @@ func TestHandleDebugIncludesConnectionDiagnosticsAndPreservesLegacyFields(t *tes
 		mgr.ObserveConnectionFailure("pool_dial", "us-1", "secret:pass@target.example:443", timeoutErr, true)
 	}
 
-	srv := NewServer(Config{}, mgr, nil)
+	srv := NewServer(Config{Password: "synthetic-debug-password"}, mgr, nil)
+	defer close(srv.done)
 	req := httptest.NewRequest(http.MethodGet, "/api/debug", nil)
 	rec := httptest.NewRecorder()
-	srv.handleDebug(rec, req)
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "connection_diagnostics") {
+		t.Fatal("unauthenticated debug data exposed")
+	}
+	req.Header.Set("Authorization", "Bearer synthetic-debug-password")
+	rec = httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "secret:pass") {
+		t.Fatal("debug leaked target credentials")
+	}
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/debug status = %d", rec.Code)
