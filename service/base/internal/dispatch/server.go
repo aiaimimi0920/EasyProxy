@@ -64,6 +64,7 @@ type Server struct {
 	provider       PoolProvider
 	engine         *routerule.Engine
 	logger         Logger
+	dialLog        dialFailureLogger
 	directDLR      *net.Dialer
 	bound          directiveOverlay // parsed from cfg.BoundTokens (zero value = none)
 
@@ -477,7 +478,7 @@ func (s *Server) handleConnectConn(conn net.Conn, req *http.Request, auth parsed
 
 	target, err := s.dial(s.baseContext(), N.NetworkTCP, host, port, res, policy)
 	if err != nil {
-		s.warnf("dispatch CONNECT %s:%d [%s] dial failed: %v", host, port, policy, err)
+		s.dialLog.warnDialFailure(s.baseContext(), s.logger, "dispatch CONNECT", host, port, policy, err)
 		_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
 		return
 	}
@@ -529,7 +530,7 @@ func (s *Server) handleHTTPConn(conn net.Conn, br *bufio.Reader, req *http.Reque
 
 	target, err := s.dial(s.baseContext(), N.NetworkTCP, hostOnly, port, res, policy)
 	if err != nil {
-		s.warnf("dispatch HTTP %s:%d [%s] dial failed: %v", hostOnly, port, policy, err)
+		s.dialLog.warnDialFailure(s.baseContext(), s.logger, "dispatch HTTP", hostOnly, port, policy, err)
 		_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
 		return false
 	}

@@ -4,6 +4,8 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+
+	"easy_proxies/internal/monitor"
 )
 
 type trackedConn struct {
@@ -19,6 +21,7 @@ type trackedConn struct {
 	onTraffic            func(upload, download int64)
 	onConfirmedSuccess   func()
 	onUnconfirmedFailure func(error)
+	onNormalCancel       func()
 }
 
 func (c *trackedConn) Read(b []byte) (int, error) {
@@ -59,7 +62,18 @@ func (c *trackedConn) Close() error {
 }
 
 func (c *trackedConn) reportUnconfirmedFailure(err error) {
-	if err == nil || c.onUnconfirmedFailure == nil || c.closing.Load() || c.confirmed.Load() {
+	if err == nil || c.closing.Load() || c.confirmed.Load() {
+		return
+	}
+	if monitor.IsNormalLocalCloseOrCancel(err) {
+		c.failureOnce.Do(func() {
+			if c.onNormalCancel != nil {
+				c.onNormalCancel()
+			}
+		})
+		return
+	}
+	if c.onUnconfirmedFailure == nil {
 		return
 	}
 	c.failureOnce.Do(func() {
@@ -81,6 +95,7 @@ type trackedPacketConn struct {
 	onTraffic            func(upload, download int64)
 	onConfirmedSuccess   func()
 	onUnconfirmedFailure func(error)
+	onNormalCancel       func()
 }
 
 func (c *trackedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -117,7 +132,18 @@ func (c *trackedPacketConn) Close() error {
 }
 
 func (c *trackedPacketConn) reportUnconfirmedFailure(err error) {
-	if err == nil || c.onUnconfirmedFailure == nil || c.closing.Load() || c.confirmed.Load() {
+	if err == nil || c.closing.Load() || c.confirmed.Load() {
+		return
+	}
+	if monitor.IsNormalLocalCloseOrCancel(err) {
+		c.failureOnce.Do(func() {
+			if c.onNormalCancel != nil {
+				c.onNormalCancel()
+			}
+		})
+		return
+	}
+	if c.onUnconfirmedFailure == nil {
 		return
 	}
 	c.failureOnce.Do(func() {

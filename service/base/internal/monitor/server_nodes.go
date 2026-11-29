@@ -203,10 +203,11 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 		successRate = float64(totalSuccess) / float64(totalCalls) * 100
 	}
 	writeJSON(w, map[string]any{
-		"nodes":         debugNodes,
-		"total_calls":   totalCalls,
-		"total_success": totalSuccess,
-		"success_rate":  successRate,
+		"nodes":                  debugNodes,
+		"total_calls":            totalCalls,
+		"total_success":          totalSuccess,
+		"success_rate":           successRate,
+		"connection_diagnostics": s.mgr.ConnectionDiagnostics(),
 	})
 }
 

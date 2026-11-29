@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"easy_proxies/internal/monitor"
+
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	C "github.com/sagernet/sing-box/constant"
@@ -19,6 +21,11 @@ import (
 // Proxy-Authorization headers. Keep the protocol/source/error category, never
 // the credential-bearing suffix (which may also contain attacker newlines).
 func redactInboundAuthError(args []any) []any {
+	redacted, _ := redactInboundAuthErrorDetailed(args)
+	return redacted
+}
+
+func redactInboundAuthErrorDetailed(args []any) ([]any, bool) {
 	message := fmt.Sprint(args...)
 	firstIndex, firstEnd := -1, 0
 	for _, marker := range []string{"http: authentication failed", "socks5: authentication failed", "socks4: authentication failed"} {
@@ -27,29 +34,20 @@ func redactInboundAuthError(args []any) []any {
 		}
 	}
 	if firstIndex >= 0 {
-		return []any{message[:firstEnd] + ", credentials=[REDACTED]"}
+		return []any{message[:firstEnd] + ", credentials=[REDACTED]"}, true
 	}
-	return args
+	return args, false
 }
 
-type authRedactingLogger struct{ log.ContextLogger }
-
-func (l authRedactingLogger) ErrorContext(ctx context.Context, args ...any) {
-	l.ContextLogger.ErrorContext(ctx, redactInboundAuthError(args)...)
-}
-
-func (l authRedactingLogger) DebugContext(ctx context.Context, args ...any) {
-	l.ContextLogger.DebugContext(ctx, redactInboundAuthError(args)...)
-}
-
-func withRedactedAuthLog[T any](constructor inbound.ConstructorFunc[T]) inbound.ConstructorFunc[T] {
+func withRedactedAuthLog[T any](inboundType string, constructor inbound.ConstructorFunc[T]) inbound.ConstructorFunc[T] {
 	return func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options T) (adapter.Inbound, error) {
-		return constructor(ctx, router, authRedactingLogger{logger}, tag, options)
+		guarded := newInboundGuardLogger(logger, inboundType, monitor.FromContext(ctx))
+		return constructor(ctx, router, guarded, tag, options)
 	}
 }
 
 func registerAuthRedactingInbounds(registry *inbound.Registry) {
-	inbound.Register(registry, C.TypeHTTP, withRedactedAuthLog(http.NewInbound))
-	inbound.Register(registry, C.TypeMixed, withRedactedAuthLog(mixed.NewInbound))
-	inbound.Register(registry, C.TypeSOCKS, withRedactedAuthLog[option.SocksInboundOptions](socks.NewInbound))
+	inbound.Register(registry, C.TypeHTTP, withRedactedAuthLog(C.TypeHTTP, http.NewInbound))
+	inbound.Register(registry, C.TypeMixed, withRedactedAuthLog(C.TypeMixed, mixed.NewInbound))
+	inbound.Register(registry, C.TypeSOCKS, withRedactedAuthLog[option.SocksInboundOptions](C.TypeSOCKS, socks.NewInbound))
 }

@@ -92,6 +92,8 @@ type poolOutbound struct {
 	rng            *rand.Rand
 	rngMu          sync.Mutex // protects rng for random mode
 	monitor        *monitor.Manager
+	fallbackLogMu  sync.Mutex
+	fallbackLogAgg *monitor.ConnLogAggregator
 	candidatesPool sync.Pool
 	sticky         *stickyState
 }

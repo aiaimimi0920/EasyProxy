@@ -26,9 +26,88 @@ func upstreamProxyError(outbound adapter.Outbound, cause error) error {
 }
 
 func (p *poolOutbound) recordFailure(member *memberState, network string, cause error, destination string) {
+	p.recordFailureWithSource(member, network, cause, destination, "pool_dial")
+}
+
+func (p *poolOutbound) observeFailureLog(source, memberTag, destination string, cause error, allowCoalesce bool) monitor.ConnLogDecision {
+	if p.monitor != nil {
+		_, decision := p.monitor.ObserveConnectionFailure(source, memberTag, destination, cause, allowCoalesce)
+		p.logEvictedSuppressed(decision.Evicted)
+		return decision
+	}
+	if !allowCoalesce {
+		return monitor.ConnLogDecision{Emit: true}
+	}
+	p.fallbackLogMu.Lock()
+	if p.fallbackLogAgg == nil {
+		p.fallbackLogAgg = monitor.NewConnLogAggregator(0, 0, 0)
+	}
+	agg := p.fallbackLogAgg
+	p.fallbackLogMu.Unlock()
+	errText := ""
+	if cause != nil {
+		errText = cause.Error()
+	}
+	decision := agg.Observe(monitor.ConnLogKey{
+		Source:      source,
+		Category:    monitor.ClassifyConnectionError(cause),
+		Member:      memberTag,
+		Destination: destination,
+	}, errText)
+	p.logEvictedSuppressed(decision.Evicted)
+	return decision
+}
+
+func (p *poolOutbound) logEvictedSuppressed(evicted []monitor.ConnLogFlush) {
+	if p.logger == nil {
+		return
+	}
+	for _, item := range evicted {
+		if item.Suppressed == 0 {
+			continue
+		}
+		p.logger.Warn(
+			"connection failure summary [",
+			item.Key.Source,
+			"/",
+			item.Key.Category,
+			"] member=",
+			item.Key.Member,
+			" destination=",
+			item.Key.Destination,
+			monitor.FormatSuppressedSuffix(item.Suppressed),
+			": ",
+			item.LastError,
+		)
+	}
+}
+
+func (p *poolOutbound) observeDialBudgetExceeded(member *memberState, destination string, cause error) {
+	memberTag := ""
+	if member != nil {
+		memberTag = member.tag
+	}
+	decision := p.observeFailureLog("pool_dial", memberTag, destination, cause, true)
+	if decision.Emit && p.logger != nil {
+		p.logger.Warn(
+			"proxy ",
+			memberTag,
+			" dial budget exceeded on ",
+			destination,
+			monitor.FormatSuppressedSuffix(decision.Suppressed),
+			": ",
+			cause,
+		)
+	}
+}
+
+func (p *poolOutbound) recordFailureWithSource(member *memberState, network string, cause error, destination, source string) {
 	cause = upstreamProxyError(member.outbound, cause)
 	if member.shared == nil {
-		p.logger.Warn("proxy ", member.tag, " failure (no shared state): ", cause)
+		decision := p.observeFailureLog(source, member.tag, destination, cause, true)
+		if decision.Emit {
+			p.logger.Warn("proxy ", member.tag, " failure (no shared state)", monitor.FormatSuppressedSuffix(decision.Suppressed), ": ", cause)
+		}
 		return
 	}
 
@@ -45,14 +124,18 @@ func (p *poolOutbound) recordFailure(member *memberState, network string, cause 
 				}
 				member.shared.forgiveSingleDestinationFailure(network, destination)
 				member.shared.recordObservationOnly(cause, destination)
-				p.logger.Info(
-					"destination ",
-					destination,
-					" failed across multiple proxies; skipping node penalty for ",
-					member.tag,
-					": ",
-					cause,
-				)
+				decision := p.observeFailureLog(source, "", destination, cause, true)
+				if decision.Emit {
+					p.logger.Info(
+						"destination ",
+						destination,
+						" failed across multiple proxies; skipping node penalty for ",
+						member.tag,
+						monitor.FormatSuppressedSuffix(decision.Suppressed),
+						": ",
+						cause,
+					)
+				}
 				return
 			}
 		}
@@ -65,18 +148,23 @@ func (p *poolOutbound) recordFailure(member *memberState, network string, cause 
 				p.options.FailureThreshold,
 				destination,
 			); held {
-				p.logger.Warn(
-					"proxy ",
-					member.tag,
-					" single-destination failure ",
-					heldCount,
-					"/",
-					p.options.FailureThreshold,
-					" on ",
-					destination,
-					" (verifying node health before blacklist): ",
-					cause,
-				)
+				decision := p.observeFailureLog(source, member.tag, destination, cause, true)
+				if decision.Emit {
+					p.logger.Warn(
+						"proxy ",
+						member.tag,
+						" single-destination failure ",
+						heldCount,
+						"/",
+						p.options.FailureThreshold,
+						" on ",
+						destination,
+						" (verifying node health before blacklist)",
+						monitor.FormatSuppressedSuffix(decision.Suppressed),
+						": ",
+						cause,
+					)
+				}
 				p.verifySingleDestMemberHealth(registry, member, network, cause, destination)
 				return
 			}
@@ -84,10 +172,16 @@ func (p *poolOutbound) recordFailure(member *memberState, network string, cause 
 	}
 
 	failures, blacklisted, _ := member.shared.recordTransportFailure(network, cause, p.options.FailureThreshold, p.options.BlacklistDuration, destination)
+	isAuthErr := errors.Is(cause, monitor.ErrUpstreamAuthenticationRequired)
+	decision := p.observeFailureLog(source, member.tag, destination, cause, !blacklisted && !isAuthErr)
+	if !decision.Emit {
+		return
+	}
+	suffix := monitor.FormatSuppressedSuffix(decision.Suppressed)
 	if blacklisted {
-		p.logger.Warn("proxy ", member.tag, " blacklisted for ", p.options.BlacklistDuration, ": ", cause)
+		p.logger.Warn("proxy ", member.tag, " blacklisted for ", p.options.BlacklistDuration, suffix, ": ", cause)
 	} else {
-		p.logger.Warn("proxy ", member.tag, " failure ", failures, "/", p.options.FailureThreshold, ": ", cause)
+		p.logger.Warn("proxy ", member.tag, " failure ", failures, "/", p.options.FailureThreshold, suffix, ": ", cause)
 	}
 }
 
@@ -115,7 +209,12 @@ func (p *poolOutbound) wrapConn(conn net.Conn, member *memberState, network, des
 			p.recordSuccess(member, network, destination)
 		},
 		onUnconfirmedFailure: func(cause error) {
-			p.recordFailure(member, network, cause, destination)
+			p.recordFailureWithSource(member, network, cause, destination, "pool_stream")
+		},
+		onNormalCancel: func() {
+			if p.monitor != nil {
+				p.monitor.RecordConnectionCanceled("pool_stream")
+			}
 		},
 	}
 }
@@ -135,7 +234,12 @@ func (p *poolOutbound) wrapPacketConn(conn net.PacketConn, member *memberState, 
 			p.recordSuccess(member, N.NetworkUDP, destination)
 		},
 		onUnconfirmedFailure: func(cause error) {
-			p.recordFailure(member, N.NetworkUDP, cause, destination)
+			p.recordFailureWithSource(member, N.NetworkUDP, cause, destination, "pool_stream")
+		},
+		onNormalCancel: func() {
+			if p.monitor != nil {
+				p.monitor.RecordConnectionCanceled("pool_stream")
+			}
 		},
 	}
 }
