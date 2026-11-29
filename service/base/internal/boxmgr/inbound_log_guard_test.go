@@ -14,6 +14,8 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
+	sboutbound "github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
@@ -121,5 +123,55 @@ func TestHTTPInboundGuardDowngradesNormalEOFAndCoalescesRepeatedTimeouts(t *test
 		if strings.Contains(msg, "secret-value") || !strings.Contains(msg, "[REDACTED]") {
 			t.Fatalf("auth failure was not redacted: %q", msg)
 		}
+	}
+}
+
+func TestWrappedRegistriesGuardInboundAndOutboundLoggers(t *testing.T) {
+	mgr, err := monitor.NewManager(monitor.Config{})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Stop()
+
+	ctx := monitor.ContextWith(context.Background(), mgr)
+	inReg := wrapInboundRegistry(include.InboundRegistry())
+	inLogger := &captureInboundLogger{ContextLogger: log.NewNOPFactory().Logger()}
+	inInst, err := inReg.Create(ctx, nil, inLogger, "http-in", "http", &option.HTTPMixedInboundOptions{})
+	if err != nil {
+		t.Fatalf("wrapped inbound Create: %v", err)
+	}
+	serverConn, clientConn := net.Pipe()
+	_ = clientConn.Close()
+	inInst.(adapter.TCPInjectableInbound).NewConnectionEx(ctx, serverConn, adapter.InboundContext{Source: M.ParseSocksaddr("127.0.0.1:41010")}, nil)
+	_ = serverConn.Close()
+	if len(inLogger.errors) != 0 {
+		t.Fatalf("wrapped inbound registry logged normal EOF as ERROR: %v", inLogger.errors)
+	}
+	if diag := mgr.ConnectionDiagnostics(); diag.CancelledBySource["inbound_http"] != 1 {
+		t.Fatalf("wrapped inbound registry did not record normal EOF cancellation: %+v", diag)
+	}
+
+	baseOutReg := sboutbound.NewRegistry()
+	var capturedLogger log.ContextLogger
+	sboutbound.Register[struct{}](baseOutReg, "fake-proto", func(_ context.Context, _ adapter.Router, l log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
+		capturedLogger = l
+		return nil, nil
+	})
+	outReg := wrapOutboundRegistry(baseOutReg)
+	outLogger := &captureInboundLogger{ContextLogger: log.NewNOPFactory().Logger()}
+	if _, err := outReg.CreateOutbound(ctx, nil, outLogger, "proto-node-1", "fake-proto", &struct{}{}); err != nil {
+		t.Fatalf("wrapped outbound CreateOutbound(fake-proto): %v", err)
+	}
+	if capturedLogger == nil {
+		t.Fatal("wrapped outbound did not pass logger to constructor")
+	}
+	for i := 0; i < 3; i++ {
+		capturedLogger.ErrorContext(ctx, errors.New("dial tcp 203.0.113.2:443: i/o timeout"))
+	}
+	if len(outLogger.errors) != 1 {
+		t.Fatalf("wrapped protocol outbound should coalesce duplicate timeouts to 1 ERROR, got %d: %v", len(outLogger.errors), outLogger.errors)
+	}
+	if diag := mgr.ConnectionDiagnostics(); diag.BySource["outbound_fake-proto"] != 3 || diag.SuppressedLogs != 2 {
+		t.Fatalf("wrapped protocol outbound did not record diagnostics: %+v", diag)
 	}
 }

@@ -11,9 +11,47 @@ import (
 	"syscall"
 
 	"easy_proxies/internal/monitor"
+	"easy_proxies/internal/outbound/gatewayroute"
+	"easy_proxies/internal/outbound/pool"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 )
+
+type guardedInboundRegistry struct {
+	adapter.InboundRegistry
+}
+
+func wrapInboundRegistry(base adapter.InboundRegistry) adapter.InboundRegistry {
+	if base == nil {
+		return nil
+	}
+	return &guardedInboundRegistry{InboundRegistry: base}
+}
+
+func (r *guardedInboundRegistry) Create(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, inboundType string, options any) (adapter.Inbound, error) {
+	guarded := newInboundGuardLogger(logger, inboundType, monitor.FromContext(ctx))
+	return r.InboundRegistry.Create(ctx, router, guarded, tag, inboundType, options)
+}
+
+type guardedOutboundRegistry struct {
+	adapter.OutboundRegistry
+}
+
+func wrapOutboundRegistry(base adapter.OutboundRegistry) adapter.OutboundRegistry {
+	if base == nil {
+		return nil
+	}
+	return &guardedOutboundRegistry{OutboundRegistry: base}
+}
+
+func (r *guardedOutboundRegistry) CreateOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, outboundType string, options any) (adapter.Outbound, error) {
+	if outboundType == pool.Type || outboundType == gatewayroute.Type {
+		return r.OutboundRegistry.CreateOutbound(ctx, router, logger, tag, outboundType, options)
+	}
+	guarded := monitor.NewCoreOutboundLogger(logger, outboundType, tag, monitor.FromContext(ctx))
+	return r.OutboundRegistry.CreateOutbound(ctx, router, guarded, tag, outboundType, options)
+}
 
 type inboundGuardLogger struct {
 	log.ContextLogger
@@ -29,6 +67,10 @@ func newInboundGuardLogger(base log.ContextLogger, inboundType string, mgr *moni
 		source:        "inbound_" + inboundType,
 		monitor:       mgr,
 	}
+}
+
+func (l *inboundGuardLogger) Error(args ...any) {
+	l.ErrorContext(context.Background(), args...)
 }
 
 func (l *inboundGuardLogger) ErrorContext(ctx context.Context, args ...any) {
