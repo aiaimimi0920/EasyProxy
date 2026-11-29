@@ -129,6 +129,7 @@ export default function RoutingPanel() {
 
       <ProfileForm
         value={profile}
+        scope="shared"
         disabled={saving}
         onChange={(next) => {
           setProfile(next)

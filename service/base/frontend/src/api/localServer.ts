@@ -5,6 +5,7 @@ import type {
   ForwardingProfile,
   IPMapping,
   LocalServerConfig,
+  LocalServerStatus,
   MutationResponse,
   ProfileResource,
 } from '../types/localServer'
@@ -40,6 +41,10 @@ function createOrUpdateHeaders(revision: number): HeadersInit {
 
 export function fetchLocalServerConfig(): Promise<LocalServerConfig> {
   return apiRequest('/api/local-server/config')
+}
+
+export function fetchLocalServerStatus(): Promise<LocalServerStatus> {
+  return apiRequest('/api/local-server/status')
 }
 
 export function updateLocalServerConfig(

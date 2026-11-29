@@ -58,6 +58,12 @@ export interface LocalServerConfig {
   credential_generation: number
 }
 
+// Only the non-credential fields consumed by the profile editor.
+export interface LocalServerStatus {
+  enabled: boolean
+  dispatcher_ready: boolean
+}
+
 export interface DeviceSummary {
   device_id: string
   display_name: string

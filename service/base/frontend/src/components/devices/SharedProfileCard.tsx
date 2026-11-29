@@ -12,12 +12,12 @@ export default function SharedProfileCard({ resource, onEdit }: SharedProfileCar
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold">共享 Profile</h2>
-          <p className="text-sm text-base-content/50">没有独立配置的设备使用此完整策略</p>
+          <p className="text-sm text-base-content/50">设备分流开启时，没有独立配置的设备使用此完整策略；共享选节点的适用范围见编辑窗口</p>
         </div>
         <button type="button" className="btn btn-sm btn-primary" onClick={onEdit}>编辑共享配置</button>
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Metric label="状态" value={profile.enabled ? '启用' : 'DIRECT'} />
+        <Metric label="已保存开关" value={profile.enabled ? '开启' : '关闭（非全局直连）'} />
         <Metric label="选节点策略" value={profile.default_strategy} />
         <Metric label="最终策略" value={profile.final_policy} />
         <Metric label="规则" value={`${profile.rules.length} 条规则`} />

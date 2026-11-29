@@ -630,3 +630,27 @@ UDP 仍要求可用的原生 UDP 节点。地域池、单节点池和 bootstrap 
 
 热更新只影响新流，不中断或重放现有连接。新增 generation admission 防止未提交或失败候选
 box 使用上一代策略接收新连接；回滚快照包含策略、共享修订号及硬过滤条件。
+
+### WebUI 共享配置状态口径
+
+共享配置弹窗分别展示 `/api/local-server/status` 的设备分流运行快照、
+`/api/gateway/status` 的 TUN 入口状态和 Profile 的已保存修订；不读取凭证设置。
+共享配置开关在设备模式下控制解析选中该 Profile 后的常规分流，不是 TUN 或共享选节点的总开关；
+设备模式关闭时，它仍对应旧智能代理入口的 `routing.enabled`，监听接管取决于拓扑与重载。
+专用路由（如 gatewayroute 中优先处理的 Claude 路由）仍按各自规则处理。
+下方表单明确区分上次读取的保存值与未保存草稿；刷新运行快照不覆盖草稿，
+重新加载配置仍需确认放弃修改。运行态读取失败显示未知，不保留旧的“就绪”结论。
+US / SG 优先级、策略已保存与 TUN 就绪均不证明某次请求实际使用 US 或对应出口 IP。
+
+已知独立行为变化：`c6dba91` 移除了 TCP 池全隔离时无条件释放隔离并重试的路径。
+因此在仍无有效候选时，池会返回 `no healthy proxy available`，而不再强制试用全部隔离节点；
+显式代理失败与网关既有 `no_available_proxy_policy` 的处理边界仍需分别看待。
+这会影响无可用出口时的行为，本次 UI 修复只作标记，不调整恢复条件或无出口策略；
+未做 NAS / 真实节点验证。
+
+本地窗口复核：在 `service/base/frontend` 运行
+`node scripts/profile-ui-mock.mjs`，打开 `http://127.0.0.1:5179/#devices`。
+此 Vite 夹具仅监听 loopback，所有 `/api/` 都由内存 mock 应答，未实现的接口返回 501，
+不代理真实后端、不读取运行配置或凭据；关闭进程即丢弃保存值。
+本地 `/__mock/state?device=on&runtime=known` 可模拟设备分流开启，
+`device=off` 模拟关闭，`runtime=unknown` 模拟运行态读取失败；之后点击弹窗“刷新运行快照”。
