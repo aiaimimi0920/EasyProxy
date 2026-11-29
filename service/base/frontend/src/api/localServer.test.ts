@@ -9,6 +9,7 @@ import {
   fetchDevices,
   fetchIPMappings,
   fetchLocalServerConfig,
+  fetchLocalServerStatus,
   fetchSharedProfile,
   putDeviceProfile,
   putSharedProfile,
@@ -47,6 +48,12 @@ it('uses the canonical Local Server resource URLs', async () => {
     '/api/local-server/devices/laptop.work',
     '/api/local-server/ip-mappings',
   ])
+})
+
+it('reads device routing runtime status without requesting credential settings', async () => {
+  const fetchSpy = mockFetch(jsonResponse({ enabled: false, dispatcher_ready: false }))
+  expect(await fetchLocalServerStatus()).toEqual({ enabled: false, dispatcher_ready: false })
+  expect(fetchSpy.mock.calls.map(([path]) => path)).toEqual(['/api/local-server/status'])
 })
 
 it('creates a device profile with If-None-Match', async () => {

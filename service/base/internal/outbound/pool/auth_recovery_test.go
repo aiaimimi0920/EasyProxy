@@ -45,8 +45,8 @@ func TestAuthQuarantineDoesNotBlockOrdinaryBlacklistRecovery(t *testing.T) {
 			p, add := recoveryPool(t)
 			blocked := add("auth", true, authBlacklisted)
 			recoverable := add("recoverable", false, true)
-			// Match production: a fresh successful probe does not clear a 24h
-			// transport blacklist, so the existing all-blacklisted fallback is needed.
+			// One fresh success is insufficient to release a 24h isolation, even
+			// when every non-auth-quarantined member is blacklisted.
 			recoverable.entry.SetProbe(func(context.Context) (time.Duration, error) { return time.Millisecond, nil })
 			if _, err := p.monitor.Probe(context.Background(), recoverable.entry.Snapshot().Tag); err != nil {
 				t.Fatal(err)
@@ -54,6 +54,10 @@ func TestAuthQuarantineDoesNotBlockOrdinaryBlacklistRecovery(t *testing.T) {
 			if !recoverable.entry.Snapshot().Available || recoverable.entry.Snapshot().EffectiveAvailable {
 				t.Fatal("fixture must retain probe availability behind the transport blacklist")
 			}
+			if _, err := p.pickMember("tcp", nil, nil); err == nil {
+				t.Fatal("all-blacklisted fail-open bypassed recovery evidence")
+			}
+			probeRecoverySuccesses(t, p, recoverable, blacklistRecoverySuccesses)
 			selected, err := p.pickMember("tcp", nil, nil)
 			if err != nil || selected != recoverable {
 				t.Fatalf("quarantined member blocked ordinary recovery: selected=%v err=%v", selected, err)
@@ -77,9 +81,6 @@ func TestAllAuthQuarantinedMembersStayUnavailable(t *testing.T) {
 	add("auth-without-blacklist", true, false)
 	if _, err := p.pickMember("tcp", nil, nil); err == nil {
 		t.Fatal("all-auth-quarantined pool became selectable")
-	}
-	if p.releaseIfAllBlacklistedLocked(time.Now(), "tcp") {
-		t.Fatal("empty non-quarantined set triggered recovery")
 	}
 	if !first.shared.isBlacklisted(time.Now()) {
 		t.Fatal("all-auth-quarantined pool had its transport blacklist cleared")
@@ -115,8 +116,8 @@ func TestAuthAwareRecoveryPreservesExistingRecoveryBoundaries(t *testing.T) {
 		add("auth", true, false)
 		blocked := add("blocked", false, false)
 		blocked.shared.recordTransportFailure("udp", errors.New("UDP unavailable"), 1, time.Hour, "example.com:443")
-		if p.releaseIfAllBlacklistedLocked(time.Now(), "udp") {
-			t.Fatal("UDP triggered TCP-style fail-open")
+		if _, err := p.pickMember("udp", nil, nil); err == nil {
+			t.Fatal("UDP isolation was bypassed")
 		}
 		if !blocked.shared.isTransportBlacklisted("udp", time.Now()) {
 			t.Fatal("UDP blacklist was cleared")

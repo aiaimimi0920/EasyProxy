@@ -5,6 +5,7 @@ interface ProfileFormProps {
   value: ForwardingProfile
   onChange(value: ForwardingProfile): void
   disabled?: boolean
+  scope?: 'shared' | 'device'
 }
 
 function updateProvider(
@@ -19,16 +20,16 @@ function commaList(value: string): string[] {
   return value.split(',').map((item) => item.trim()).filter(Boolean)
 }
 
-export default function ProfileForm({ value, onChange, disabled = false }: ProfileFormProps) {
+export default function ProfileForm({ value, onChange, disabled = false, scope = 'device' }: ProfileFormProps) {
   const patch = (update: Partial<ForwardingProfile>) => onChange({ ...value, ...update })
   const providers = value.rule_providers ?? []
 
   return (
     <div className="space-y-5">
-      <label className="flex items-center justify-between gap-4 rounded-lg border border-base-300/50 bg-base-100 p-4">
+      <label role="group" aria-label={`${scope === 'shared' ? '共享' : '设备'}配置开关（编辑值）`} className="flex items-center justify-between gap-4 rounded-lg border border-base-300/50 bg-base-100 p-4">
         <span>
-          <span className="block font-semibold">启用此配置</span>
-          <span className="block text-xs text-base-content/50">关闭后选中此 Profile 的流量全部 DIRECT</span>
+          <span className="block font-semibold">启用此配置 · {value.enabled ? '开启' : '关闭'}</span>
+          <span className="block text-xs text-base-content/60">保存后，在设备分流选中此 Profile 时，关闭使常规流量 DIRECT（专用路由除外）。{scope === 'shared' && '这不是 TUN 或共享选节点策略的总开关；关闭时仍可编辑并保存下方优先级。'}</span>
         </span>
         <input
           type="checkbox"

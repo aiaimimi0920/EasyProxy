@@ -182,7 +182,8 @@ func (m *Manager) ProbeGenerationAtLeast(
 
 	scheduling:
 		for _, task := range tasks {
-			if shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) {
+			if shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
+				shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now()) {
 				failed.Add(1)
 				continue
 			}
@@ -199,6 +200,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 
 				var latency time.Duration
 				var probeErr error
+				result := task.entry.beginProbeResult()
 				if task.probe == nil {
 					probeErr = errors.New("probe not available for this node")
 				} else {
@@ -215,6 +217,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 					round.probeEpoch,
 					round.probeSeq,
 					task.probeRevision,
+					result,
 					latency,
 					probeErr,
 				) {

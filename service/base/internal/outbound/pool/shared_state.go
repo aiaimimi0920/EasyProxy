@@ -19,6 +19,7 @@ type sharedMemberState struct {
 	failedDests      map[string]struct{}
 	blacklisted      bool
 	blacklistedUntil time.Time
+	recovery         blacklistRecovery
 	udp              transportFailureState
 	probeVerifying   atomic.Bool
 	entry            atomic.Pointer[monitor.EntryHandle]
@@ -180,9 +181,11 @@ func (s *sharedMemberState) attachEntry(entry *monitor.EntryHandle) {
 	s.mu.Lock()
 	blacklisted := s.blacklisted
 	blacklistedUntil := s.blacklistedUntil
+	s.recovery = blacklistRecovery{after: time.Now()}
 	s.mu.Unlock()
 
 	s.entry.Store(entry)
+	entry.SetProbeResultHandler(func(result monitor.ProbeResult) { s.acceptRecoveryProbe(entry, result) })
 	entry.SetActiveConnections(s.active.Load())
 	entry.SetTraffic(s.totalUpload.Load(), s.totalDownload.Load())
 	if blacklisted {
@@ -213,6 +216,7 @@ func (s *sharedMemberState) recordFailure(cause error, threshold int, duration t
 	s.mu.Lock()
 	now := time.Now()
 	s.failures++
+	s.recovery = blacklistRecovery{after: now}
 	s.lastFailAt = now
 	if dest := normalizeDestinationAddress(destination); dest != "" {
 		if s.failedDests == nil {

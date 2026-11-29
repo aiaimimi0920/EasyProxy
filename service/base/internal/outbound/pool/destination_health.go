@@ -260,6 +260,7 @@ func (s *sharedMemberState) holdSingleDestinationFailureIfEligible(
 		}
 		s.failures = threshold - 1
 		s.lastFailAt = now
+		s.recovery = blacklistRecovery{after: now}
 		failures = s.failures
 		s.mu.Unlock()
 	}
@@ -317,6 +318,7 @@ func (s *sharedMemberState) commitVerifiedNodeBlacklist(
 	s.failedDests = nil
 	s.blacklisted = true
 	s.blacklistedUntil = until
+	s.recovery = blacklistRecovery{after: time.Now()}
 	s.mu.Unlock()
 
 	if entry := s.entry.Load(); entry != nil {

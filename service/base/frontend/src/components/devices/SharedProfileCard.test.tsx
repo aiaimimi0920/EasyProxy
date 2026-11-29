@@ -13,7 +13,8 @@ it('shows shared Profile state and revision', () => {
   })} onEdit={() => undefined} />)
 
   expect(screen.getByText('共享 Profile')).toBeInTheDocument()
-  expect(screen.getByRole('group', { name: '状态 DIRECT' })).toBeInTheDocument()
+  expect(screen.getByRole('group', { name: '已保存开关 关闭（非全局直连）' })).toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: '状态 DIRECT' })).not.toBeInTheDocument()
   expect(screen.getByRole('group', { name: '最终策略 DIRECT' })).toBeInTheDocument()
   expect(screen.getByText(/修订 4/)).toBeInTheDocument()
   expect(screen.getByText(/1 条规则/)).toBeInTheDocument()

@@ -10,6 +10,7 @@ import {
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard'
 import type { ForwardingProfile, ProfileResource } from '../../types'
 import ProfileForm from './ProfileForm'
+import SharedProfileStatus from './SharedProfileStatus'
 
 interface ProfileEditorProps {
   scope: { kind: 'shared' } | { kind: 'device'; deviceId: string }
@@ -23,10 +24,12 @@ function requestedRevision(scope: ProfileEditorProps['scope'], resource: Profile
 
 export default function ProfileEditor({ scope, onClose }: ProfileEditorProps) {
   const [profile, setProfile] = useState<ForwardingProfile | null>(null)
+  const [savedProfile, setSavedProfile] = useState<ForwardingProfile | null>(null)
   const [revision, setRevision] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [needReload, setNeedReload] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const { confirmNavigation } = useUnsavedChangesGuard(dirty)
@@ -41,7 +44,9 @@ export default function ProfileEditor({ scope, onClose }: ProfileEditorProps) {
         : (await fetchDevice(scope.deviceId)).profile
       if (!resource) throw new Error('设备配置不存在')
       setProfile(resource.profile)
+      setSavedProfile(resource.profile)
       setRevision(requestedRevision(scope, resource))
+      setNeedReload(resource.need_reload)
       setDirty(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载配置失败')
@@ -65,12 +70,15 @@ export default function ProfileEditor({ scope, onClose }: ProfileEditorProps) {
         : await putDeviceProfile(scope.deviceId, profile, revision)
       if (result.resource) {
         setProfile(result.resource.profile)
+        setSavedProfile(result.resource.profile)
         setRevision(result.resource.revision)
       } else {
+        setSavedProfile(profile)
         setRevision(result.revision)
       }
       setDirty(false)
-      setMessage('配置已保存')
+      setNeedReload(result.need_reload)
+      setMessage(result.need_reload ? '配置已保存，仍需重载' : '配置已保存')
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError('配置已被其他操作修改，请重新加载后再保存')
@@ -106,16 +114,24 @@ export default function ProfileEditor({ scope, onClose }: ProfileEditorProps) {
           <h2 className="text-xl font-bold">
             {scope.kind === 'shared' ? '共享配置' : `设备配置 · ${scope.deviceId}`}
           </h2>
-          <p className="text-sm text-base-content/50">当前修订 {revision}</p>
+          <p className="text-sm text-base-content/50">编辑基线修订 {revision}</p>
         </div>
         <button type="button" className="btn btn-sm btn-ghost" onClick={close}>关闭</button>
       </div>
 
       {error && <div role="alert" className="alert alert-error text-sm">{error}</div>}
       {message && <div role="status" className="alert alert-success text-sm">{message}</div>}
+      {needReload && <p className="text-sm text-warning">服务端报告仍需重载；此窗口不触发重载，不将保存成功视为已运行。</p>}
+
+      {scope.kind === 'shared' && savedProfile && <SharedProfileStatus saved={savedProfile} revision={revision} />}
+
+      <p className={`text-sm font-semibold ${dirty ? 'text-warning' : 'text-base-content/70'}`}>
+        下方表单：{dirty ? '未保存草稿' : '已读取的保存值'} · 修订 {revision}{dirty ? ' 为编辑基线，尚未提交' : '（非逐请求运行结果）'}
+      </p>
 
       <ProfileForm
         value={profile}
+        scope={scope.kind}
         disabled={saving}
         onChange={(next) => {
           setProfile(next)

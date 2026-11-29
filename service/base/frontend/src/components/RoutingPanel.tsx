@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   fetchRoutingConfig,
@@ -17,6 +17,10 @@ export default function RoutingPanel() {
   const [cfg, setCfg] = useState<RoutingConfig | null>(null)
   const [profile, setProfile] = useState<ForwardingProfile | null>(null)
   const [status, setStatus] = useState<RoutingStatus | null>(null)
+  const [statusPending, setStatusPending] = useState(true)
+  const statusRequest = useRef(0)
+  const reloading = useRef(false)
+  const reloadTimer = useRef<number | undefined>(undefined)
   const [gateway, setGateway] = useState<GatewayStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -26,18 +30,27 @@ export default function RoutingPanel() {
   const [dirty, setDirty] = useState(false)
   const { confirmNavigation } = useUnsavedChangesGuard(dirty)
 
+  const refreshStatus = useCallback(async () => {
+    if (reloading.current) return
+    // Initial load, polling and post-save reads share one latest-request boundary.
+    const request = ++statusRequest.current
+    const next = await fetchRoutingStatus().catch(() => null)
+    if (request !== statusRequest.current) return
+    setStatus(typeof next?.enabled === 'boolean' ? next : null)
+    setStatusPending(false)
+  }, [])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
+    void refreshStatus()
     try {
-      const [routing, routingStatus, gatewayStatus] = await Promise.all([
+      const [routing, gatewayStatus] = await Promise.all([
         fetchRoutingConfig(),
-        fetchRoutingStatus().catch(() => null),
         fetchGatewayStatus().catch(() => null),
       ])
       setCfg(routing)
       setProfile(routingConfigToProfile(routing))
-      setStatus(routingStatus)
       setGateway(gatewayStatus)
       setDirty(false)
     } catch (err) {
@@ -45,19 +58,25 @@ export default function RoutingPanel() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [refreshStatus])
 
   useEffect(() => {
-    void Promise.resolve().then(load)
+    let active = true
+    void Promise.resolve().then(() => { if (active) void load() })
+    return () => {
+      active = false
+      statusRequest.current += 1
+      window.clearTimeout(reloadTimer.current)
+    }
   }, [load])
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      void fetchRoutingStatus().then(setStatus).catch(() => undefined)
+      void refreshStatus()
       void fetchGatewayStatus().then(setGateway).catch(() => undefined)
     }, 5000)
     return () => window.clearInterval(id)
-  }, [])
+  }, [refreshStatus])
 
   const save = async () => {
     if (!cfg || !profile) return
@@ -71,7 +90,7 @@ export default function RoutingPanel() {
       setDirty(false)
       setNeedReload(result.need_reload)
       setNotice(result.message || '配置已保存')
-      void fetchRoutingStatus().then(setStatus).catch(() => undefined)
+      void refreshStatus()
       void fetchGatewayStatus().then(setGateway).catch(() => undefined)
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存分流配置失败')
@@ -83,12 +102,23 @@ export default function RoutingPanel() {
   const reload = async () => {
     setSaving(true)
     setError('')
+    reloading.current = true
+    const request = ++statusRequest.current
+    setStatus(null)
+    setStatusPending(true)
     try {
       await triggerReload()
+      if (request !== statusRequest.current) return
       setNeedReload(false)
-      setNotice('已触发重载，配置生效中')
-      window.setTimeout(() => void load(), 1500)
+      setNotice('已触发重载，运行状态待重新读取')
+      reloadTimer.current = window.setTimeout(() => {
+        reloading.current = false
+        void load()
+      }, 1500)
     } catch (err) {
+      if (request !== statusRequest.current) return
+      reloading.current = false
+      setStatusPending(false)
       setError(err instanceof Error ? err.message : '重载配置失败')
     } finally {
       setSaving(false)
@@ -112,12 +142,11 @@ export default function RoutingPanel() {
           <h1 className="text-2xl font-black tracking-tight">智能分流</h1>
           <p className="text-sm text-base-content/50 mt-0.5">共享 Profile 的规则、节点策略和属性筛选</p>
         </div>
-        {status?.enabled ? (
-          <span className="badge badge-success py-3">运行中 · {status.rule_count} 条规则</span>
-        ) : (
-          <span className="badge badge-ghost py-3">未启用</span>
-        )}
+        <span role="status" aria-label="分流状态" className={`badge ${status?.enabled ? 'badge-success' : 'badge-ghost'} py-3`}>
+          {statusPending ? '状态读取中' : !status ? '状态未知（本次读取失败或响应无效）' : status.enabled ? `已启用 · ${status.rule_count} 条规则` : '未启用'}
+        </span>
       </div>
+      <p className="text-xs text-base-content/60">分流状态为最近一次读取结果，与配置保存、重载是否完成分别确认；不能据此判断某次请求实际出口。</p>
 
       {error && <div role="alert" className="alert alert-error text-sm">{error}</div>}
       {notice && (
@@ -129,6 +158,7 @@ export default function RoutingPanel() {
 
       <ProfileForm
         value={profile}
+        scope="shared"
         disabled={saving}
         onChange={(next) => {
           setProfile(next)
@@ -139,7 +169,7 @@ export default function RoutingPanel() {
 
       {status?.enabled && (status.sticky_buckets || status.sticky_sessions) && (
         <div className="rounded-lg border border-base-300/50 bg-base-100 p-5 shadow-sm">
-          <div className="font-bold mb-3">当前粘性绑定<span className="text-xs font-normal text-base-content/40 ml-2">（实时）</span></div>
+          <div className="font-bold mb-3">当前粘性绑定<span className="text-xs font-normal text-base-content/40 ml-2">（最近一次读取）</span></div>
           <div className="grid gap-4 text-xs font-mono md:grid-cols-2">
             <div>
               <div className="text-base-content/50 mb-1">stable 桶 → 节点</div>
