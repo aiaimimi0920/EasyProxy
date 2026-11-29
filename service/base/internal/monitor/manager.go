@@ -341,6 +341,7 @@ type Manager struct {
 	exclusiveMu  sync.Mutex
 	nextRoundID  atomic.Uint64
 	activeRound  uint64 // protected by mu
+	connDiag     *connectionDiagnostics
 }
 
 // Logger interface for logging
@@ -360,6 +361,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		initialProbeCh:   make(chan struct{}),
 		initialProbeDone: false,
 		initialProbeRev:  1,
+		connDiag:         newConnectionDiagnostics(),
 	}
 	if specs, err := parseProbeTargets(cfg.ProbeTargets, cfg.ProbeTarget); err == nil && len(specs) > 0 {
 		m.probeSpecs = specs

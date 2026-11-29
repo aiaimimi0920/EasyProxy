@@ -34,6 +34,7 @@ type TransparentRouter struct {
 	provider          PoolProvider
 	engine            *routerule.Engine
 	logger            Logger
+	dialLog           dialFailureLogger
 	direct            *net.Dialer
 	directConnections atomic.Uint64
 	proxyConnections  atomic.Uint64
@@ -89,7 +90,7 @@ func (r *TransparentRouter) ServeConn(ctx context.Context, conn net.Conn) {
 		usedFallback = dialErr == nil
 	}
 	if dialErr != nil {
-		r.warnf("transparent %s:%d [%s] dial failed: %v", host, port, policy, dialErr)
+		r.dialLog.warnDialFailure(ctx, r.logger, "transparent", host, port, policy, dialErr)
 		return
 	}
 	defer upstream.Close()
