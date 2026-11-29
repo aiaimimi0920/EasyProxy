@@ -42,14 +42,6 @@ func (p *poolOutbound) pickMember(network string, excluded map[string]struct{}, 
 		p.mu.Unlock()
 	}
 
-	if len(candidates) == 0 && len(excluded) == 0 {
-		p.mu.Lock()
-		if p.releaseIfAllBlacklistedLocked(now, network) {
-			candidates = p.availableMembersLocked(now, network, candidates, sourceStates, secondaryStates, false, false, excluded, directive)
-		}
-		p.mu.Unlock()
-	}
-
 	if len(candidates) == 0 {
 		p.putCandidateBuffer(candidates)
 		return nil, E.New("no healthy proxy available")
@@ -248,38 +240,6 @@ func (p *poolOutbound) memberMeetsLongLivedPolicy(member *memberState, directive
 		return monitor.MeetsLongLivedPolicy(snapshot, directive.LongLived.MinUptime, directive.LongLived.MinSuccessRate)
 	}
 	return snapshot.LongLived
-}
-
-func (p *poolOutbound) releaseIfAllBlacklistedLocked(now time.Time, network string) bool {
-	if len(p.members) == 0 || network == N.NetworkUDP {
-		return false
-	}
-	// Quarantined members cannot serve traffic, regardless of their independent
-	// transport blacklist. They must neither block nor participate in recovery.
-	eligible := 0
-	for _, member := range p.members {
-		if member.entry != nil && member.entry.UpstreamAuthFailed() {
-			continue
-		}
-		eligible++
-		if member.shared == nil || !member.shared.isTransportBlacklisted(network, now) {
-			return false
-		}
-	}
-	if eligible == 0 {
-		return false
-	}
-	// Preserve the existing all-blacklisted retry for non-quarantined members.
-	for _, member := range p.members {
-		if member.entry != nil && member.entry.UpstreamAuthFailed() {
-			continue
-		}
-		if member.shared != nil {
-			member.shared.forceReleaseTransport(network)
-		}
-	}
-	p.logger.Warn("all non-quarantined upstream proxies were blacklisted, releasing them for retry")
-	return true
 }
 
 func (p *poolOutbound) selectMember(

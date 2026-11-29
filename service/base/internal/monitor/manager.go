@@ -282,6 +282,7 @@ type entry struct {
 	lastSpeedDown      int64
 	lastSpeedAt        time.Time
 	probe              probeFunc
+	probeResultHandler func(ProbeResult)
 	probeRevision      uint64
 	release            releaseFunc
 	initialCheckDone   bool

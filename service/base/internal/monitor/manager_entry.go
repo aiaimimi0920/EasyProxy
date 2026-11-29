@@ -29,8 +29,14 @@ func (m *Manager) Probe(ctx context.Context, tag string) (time.Duration, error) 
 		return 0, ErrStaleGeneration
 	}
 	probeSeq := m.nextProbeSeq.Add(1)
+	result := e.beginProbeResult()
 	latency, probeErr := runProbeWithTimeout(ctx, 0, probe)
-	if !m.applyProbeResult(generation, tag, e, 0, probeEpoch, probeSeq, probeRevision, latency, probeErr) {
+	// Preserve deadline failures as health observations, but never publish a
+	// cancelled request or a success that arrived after its caller's deadline.
+	if ctx.Err() == context.Canceled || (ctx.Err() != nil && probeErr == nil) {
+		return 0, ctx.Err()
+	}
+	if !m.applyProbeResult(generation, tag, e, 0, probeEpoch, probeSeq, probeRevision, result, latency, probeErr) {
 		return 0, ErrStaleGeneration
 	}
 	return latency, probeErr
