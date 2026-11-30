@@ -108,6 +108,38 @@ def _managed(row: dict) -> bool:
     return re.fullmatch(r"(?:proxy_runtime_node|conn_ech_workers_pref)_\d+", row["id"]) is not None
 
 
+def _guest_verified_ids(sources: list[dict], existing_profile: dict | None, runtime_uris: set[str]) -> list[str]:
+    # Refresh only preserves explicit membership in a private profile. Do not
+    # publish credential-bearing URIs or silently reattach a removed source.
+    if not existing_profile or existing_profile.get("isPublic", False) is not False:
+        return []
+    valid = {
+        row["id"]: row
+        for row in sources
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and re.fullmatch(r"proxy_guest_node_\d+", row["id"]) is not None
+        and row.get("kind") == "proxy_uri"
+        and row.get("enabled") is True
+        and row.get("probe_status") == "verified"
+        and row.get("detected_kind") == "proxy_uri"
+        and isinstance(row.get("input"), str)
+        and row["input"]
+        and row.get("input") == row.get("url")
+        and row["input"] not in runtime_uris
+        and (row.get("options") or {}).get("managed_by") == "easyproxy_guest_sources"
+    }
+    if not valid:
+        return []
+    ordered: list[str] = []
+    seen_inputs = set(runtime_uris)
+    for sid in (existing_profile or {}).get("manualNodes") or []:
+        if sid in valid and valid[sid]["input"] not in seen_inputs:
+            ordered.append(sid)
+            seen_inputs.add(valid[sid]["input"])
+    return ordered
+
+
 def quota_filtered_expected(expected: dict, baseline: dict, manifest: dict) -> dict:
     """配额过滤只能减去有明确来源标记且本次报告停用的节点。"""
     guarded = {row["id"]: row for row in baseline["subscriptions"] if row.get("kind") == "subscription"
@@ -153,11 +185,13 @@ def desired_state(root: Path, baseline: dict, uris: list[str], ech_origin: str, 
     index, old = runtime.find_profile(profiles, [PROFILE])
     require(old is None or old.get("enabled", True) is True, "PROFILE_DISABLED")
     profile = copy.deepcopy(old or {})
-    # Preserve user fields, public visibility, expiry and non-managed connectors.
+    # Preserve user fields, public visibility, expiry, verified guest nodes and non-managed connectors.
+    guest_node_ids = _guest_verified_ids(retained, old, set(uris))
     other_connectors = runtime.resolve_connector_node_ids(settings=baseline["settings"], existing_profile=old, sources=retained)
+    manual_nodes = runtime.normalize_string_array([row["id"] for row in nodes] + guest_node_ids + [row["id"] for row in connectors] + other_connectors)
     profile.update(id=(old or {}).get("id", PROFILE.replace("-", "_")), customId=PROFILE,
                    name=(old or {}).get("name", "Aggregator Global"), enabled=True, subscriptions=[],
-                   manualNodes=[row["id"] for row in nodes + connectors] + other_connectors,
+                   manualNodes=manual_nodes,
                    isPublic=(old or {}).get("isPublic", False), expiresAt=(old or {}).get("expiresAt", ""))
     profile["options"] = {**(profile.get("options") or {}), "managed_by": "easyproxy_runtime_profile",
                           "sync_managed": True, "source_role": "runtime_effective_profile"}

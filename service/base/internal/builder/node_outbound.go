@@ -15,6 +15,9 @@ import (
 func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound, error) {
 	parsed, err := url.Parse(rawURI)
 	if err != nil {
+		if scheme, _, ok := strings.Cut(rawURI, ":"); ok && (strings.EqualFold(scheme, "wireguard") || strings.EqualFold(scheme, "wg")) {
+			return option.Outbound{}, fmt.Errorf("malformed wireguard URI")
+		}
 		return option.Outbound{}, fmt.Errorf("parse uri: %w", err)
 	}
 	switch strings.ToLower(parsed.Scheme) {
@@ -66,6 +69,12 @@ func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound
 			return option.Outbound{}, err
 		}
 		return option.Outbound{Type: C.TypeAnyTLS, Tag: tag, Options: &opts}, nil
+	case "wireguard", "wg":
+		opts, err := buildWireGuardOptions(parsed)
+		if err != nil {
+			return option.Outbound{}, err
+		}
+		return option.Outbound{Type: C.TypeWireGuard, Tag: tag, Options: &opts}, nil
 	default:
 		return option.Outbound{}, fmt.Errorf("unsupported scheme %q", parsed.Scheme)
 	}

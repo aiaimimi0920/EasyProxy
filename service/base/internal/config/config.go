@@ -350,6 +350,8 @@ var supportedProxyURISchemes = []string{
 	"hysteria2://",
 	"hy2://",
 	"anytls://",
+	"wireguard://",
+	"wg://",
 	"http://",
 	"socks5://",
 }

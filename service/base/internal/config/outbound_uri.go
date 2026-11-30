@@ -35,6 +35,8 @@ func BuildURIFromSingboxOutbound(name string, outbound map[string]any) (string, 
 		return buildSOCKSURIFromSingbox(name, outbound)
 	case "http":
 		return buildHTTPURIFromSingbox(name, outbound)
+	case "wireguard":
+		return buildWireGuardURIFromSingbox(name, outbound)
 	default:
 		return "", fmt.Errorf("unsupported sing-box outbound type %q", proxyType)
 	}

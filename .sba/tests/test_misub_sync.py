@@ -256,3 +256,59 @@ def test_custom_public_origins_never_receive_management_secrets_even_after_dns_d
     assert all(headers["Origin"] == "https://" + PROJECT + ".pages.dev" for _, _, headers in wire["requests"])
     connectors = [row for row in wire["data"]["subscriptions"] if row["id"].startswith(sync.ECH_PREFIX)]
     assert connectors and all("edge.example.com" in json.dumps(row) for row in connectors)
+
+
+def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_profile(wire):
+    guest_std = {
+        "id": "proxy_guest_node_1",
+        "kind": "proxy_uri",
+        "name": "UR-STD-US-1",
+        "enabled": True,
+        "group": "Managed Guest Proxies",
+        "notes": "Verified by EasyProxy guest pool audit.",
+        "input": "http://tok1@proxy.example.com:443?security=tls&sni=proxy.example.com#UR-STD-US-1",
+        "url": "http://tok1@proxy.example.com:443?security=tls&sni=proxy.example.com#UR-STD-US-1",
+        "probe_status": "verified",
+        "detected_kind": "proxy_uri",
+        "last_probe_at": "guest-audit-1",
+        "probe_message": "Verified by shared EasyProxy runtime audit.",
+        "probe_input": "http://tok1@proxy.example.com:443?security=tls&sni=proxy.example.com#UR-STD-US-1",
+        "options": {"managed_by": "easyproxy_guest_sources", "source_role": "guest_effective_proxy", "sync_managed": True},
+    }
+    guest_wg = {
+        "id": "proxy_guest_node_2",
+        "kind": "proxy_uri",
+        "name": "UR-WG-DE-1",
+        "enabled": True,
+        "group": "Managed Guest Proxies",
+        "notes": "Verified by EasyProxy guest pool audit.",
+        "input": "wireguard://privKey@198.51.100.8:51820?address=10.66.0.2%2F32&publickey=pubKey#UR-WG-DE-1",
+        "url": "wireguard://privKey@198.51.100.8:51820?address=10.66.0.2%2F32&publickey=pubKey#UR-WG-DE-1",
+        "probe_status": "verified",
+        "detected_kind": "proxy_uri",
+        "last_probe_at": "guest-audit-1",
+        "probe_message": "Verified by shared EasyProxy runtime audit.",
+        "probe_input": "wireguard://privKey@198.51.100.8:51820?address=10.66.0.2%2F32&publickey=pubKey#UR-WG-DE-1",
+        "options": {"managed_by": "easyproxy_guest_sources", "source_role": "guest_effective_proxy", "sync_managed": True},
+    }
+    wire["data"]["subscriptions"].extend([copy.deepcopy(guest_std), copy.deepcopy(guest_wg)])
+    private_profile = wire["data"]["profiles"][1]
+    # A private source must not appear in a public profile, nor be reattached
+    # solely because its subscription row still exists.
+    assert sync._guest_verified_ids([guest_std], dict(private_profile, manualNodes=[guest_std["id"]]), set()) == []
+    private_profile["isPublic"] = False
+    assert sync._guest_verified_ids([guest_std], private_profile, set()) == []
+    wire["data"]["profiles"][1]["manualNodes"].extend(["proxy_guest_node_1", "proxy_guest_node_2"])
+
+    result = run(held())
+    assert result["checks"] == {"misub-refreshed": True}
+    profile = wire["data"]["profiles"][1]
+    assert set(profile["manualNodes"]) == {
+        "proxy_runtime_node_1",
+        "proxy_guest_node_1",
+        "proxy_guest_node_2",
+        "conn_ech_workers_pref_1",
+        "user-connector",
+    }
+    assert next(row for row in wire["data"]["subscriptions"] if row["id"] == "proxy_guest_node_1") == guest_std
+    assert next(row for row in wire["data"]["subscriptions"] if row["id"] == "proxy_guest_node_2") == guest_wg

@@ -15,6 +15,7 @@ WORKDIR /src/easy-proxy
 ARG GOPROXY=https://goproxy.cn,https://goproxy.io,direct
 COPY service/base/go.mod service/base/go.sum ./
 COPY service/base/third_party/sing-tun/ ./third_party/sing-tun/
+COPY service/base/third_party/wireguard-go/ ./third_party/wireguard-go/
 RUN go env -w GOPROXY=${GOPROXY} && go mod download
 COPY service/base/ ./
 COPY --from=frontend /tmp/frontend-dist/ ./internal/monitor/assets/

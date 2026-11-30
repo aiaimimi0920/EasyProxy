@@ -46,6 +46,8 @@ func setOutboundDetour(outbound *option.Outbound, detour string) error {
 		options.Detour = detour
 	case *option.AnyTLSOutboundOptions:
 		options.Detour = detour
+	case *option.LegacyWireGuardOutboundOptions:
+		options.Detour = detour
 	default:
 		return fmt.Errorf("outbound %q does not support detour options (%T)", outbound.Tag, outbound.Options)
 	}

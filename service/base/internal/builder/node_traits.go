@@ -88,6 +88,8 @@ func normalizeProtocolFamily(value string) string {
 		return "hysteria2"
 	case "shadowsocks":
 		return "ss"
+	case "wg":
+		return "wireguard"
 	default:
 		return strings.ToLower(strings.TrimSpace(value))
 	}
@@ -101,6 +103,8 @@ func normalizeSecurity(protocol string, value string) string {
 	switch protocol {
 	case "trojan", "anytls", "hysteria2":
 		return "tls"
+	case "wireguard":
+		return "wireguard"
 	default:
 		return "plain"
 	}
@@ -114,7 +118,7 @@ func normalizeTransport(protocol string, primary string, fallback string) string
 		return transport
 	}
 	switch protocol {
-	case "hysteria2":
+	case "hysteria2", "wireguard":
 		return "udp"
 	default:
 		return "tcp"

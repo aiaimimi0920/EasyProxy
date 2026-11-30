@@ -154,6 +154,44 @@ func looksLikeProxyURI(raw string) bool {
 		return true
 	case "vmess", "vless", "trojan", "ss", "ssr", "hysteria", "hysteria2", "hy2", "anytls":
 		return true
+	case "wireguard", "wg":
+		if strings.ContainsAny(raw, "<> \t\r\n") {
+			return false
+		}
+		host := strings.TrimSpace(parsed.Hostname())
+		if host == "" || strings.ContainsAny(host, "<> \t\r\n") {
+			return false
+		}
+		if port := strings.TrimSpace(parsed.Port()); port != "" {
+			if p, err := strconv.Atoi(port); err != nil || p <= 0 || p > 65535 {
+				return false
+			}
+		}
+		priv := ""
+		if parsed.User != nil {
+			priv = strings.TrimSpace(parsed.User.Username())
+		}
+		q := parsed.Query()
+		if priv == "" {
+			priv = strings.TrimSpace(q.Get("private_key"))
+			if priv == "" {
+				priv = strings.TrimSpace(q.Get("privatekey"))
+			}
+			if priv == "" {
+				priv = strings.TrimSpace(q.Get("private-key"))
+			}
+		}
+		pub := strings.TrimSpace(q.Get("publickey"))
+		if pub == "" {
+			pub = strings.TrimSpace(q.Get("public_key"))
+		}
+		if pub == "" {
+			pub = strings.TrimSpace(q.Get("public-key"))
+		}
+		if pub == "" {
+			pub = strings.TrimSpace(q.Get("peer_public_key"))
+		}
+		return priv != "" && pub != ""
 	default:
 		return false
 	}

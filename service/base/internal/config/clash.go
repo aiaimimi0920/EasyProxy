@@ -46,6 +46,15 @@ type clashProxy struct {
 	ObfsPassword      string                 `yaml:"obfs-password"`
 	Plugin            string                 `yaml:"plugin"`
 	PluginOpts        map[string]interface{} `yaml:"plugin-opts"`
+	PrivateKey        string                 `yaml:"private-key"`
+	PublicKey         string                 `yaml:"public-key"`
+	PreSharedKey      string                 `yaml:"preshared-key"`
+	IP                interface{}            `yaml:"ip"`
+	IPv6              string                 `yaml:"ipv6"`
+	MTU               int                    `yaml:"mtu"`
+	Reserved          any                    `yaml:"reserved"`
+	AllowedIPs        any                    `yaml:"allowed-ips"`
+	WGPeers           any                    `yaml:"peers"`
 }
 
 type clashWSOptions struct {
@@ -106,6 +115,8 @@ func convertClashProxyToURI(p clashProxy) string {
 		return buildHysteria2URI(p)
 	case "anytls":
 		return buildAnyTLSURI(p)
+	case "wireguard":
+		return buildClashWireGuardURI(p)
 	default:
 		return ""
 	}
