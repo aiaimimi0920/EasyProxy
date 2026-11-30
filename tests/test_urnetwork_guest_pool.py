@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import easyproxy_guest_bootstrap as guest_bootstrap  # noqa: E402
 import refresh_misub_guest_pool as guest_refresh  # noqa: E402
 import urnetwork_guest_collect as guest_collect  # noqa: E402
 
@@ -47,6 +48,223 @@ class UrnetworkGuestPoolTests(unittest.TestCase):
         self.assertEqual(query, {"security": "tls", "sni": "proxy.bringyour.example"})
         self.assertEqual(parsed.fragment, "UR-STD-US-1")
         self.assertIn("http-tls:proxy.bringyour.example:8443:", dedupe)
+
+    def test_convert_https_proxy_to_easyproxy_uri_supports_sni_subdomain_and_auth_token(self):
+        signed_id = "018bab1d4ea04bd2d15a683802e0873eaabbccdd"
+        uri_sni, dedupe_sni = guest_collect.convert_https_proxy_to_easyproxy_uri(
+            f"https://{signed_id}.proxy.bringyour.example:443",
+            "UR-STD-SE-1",
+            auth_token=signed_id.upper(),
+        )
+        parsed_sni = urllib.parse.urlsplit(uri_sni)
+        query_sni = dict(urllib.parse.parse_qsl(parsed_sni.query))
+        self.assertEqual(parsed_sni.scheme, "http")
+        self.assertIsNone(parsed_sni.username)
+        self.assertEqual(parsed_sni.hostname, f"{signed_id}.proxy.bringyour.example")
+        self.assertEqual(parsed_sni.port, 443)
+        self.assertEqual(query_sni, {"security": "tls", "sni": f"{signed_id}.proxy.bringyour.example"})
+        self.assertTrue(dedupe_sni.endswith(f":{signed_id}"))
+
+        uri_basic, _ = guest_collect.convert_https_proxy_to_easyproxy_uri(
+            "https://proxy.bringyour.example:8443",
+            "UR-STD-DE-2",
+            auth_token=signed_id,
+        )
+        parsed_basic = urllib.parse.urlsplit(uri_basic)
+        self.assertEqual(parsed_basic.username, signed_id)
+        self.assertEqual(parsed_basic.password, "x")
+        self.assertEqual(parsed_basic.hostname, "proxy.bringyour.example")
+
+        with self.assertRaises(ValueError):
+            guest_collect.convert_https_proxy_to_easyproxy_uri("https://proxy.bringyour.example:443", "UR-BAD")
+
+    def test_generate_signup_body_falls_back_when_tzdata_missing(self):
+        orig = guest_collect.available_timezones
+        guest_collect.available_timezones = lambda: set()
+        try:
+            body, tz, locales = guest_collect.generate_signup_body()
+            self.assertIn(tz, guest_collect.FALLBACK_TIMEZONES)
+            self.assertEqual(body["time_zone"], tz)
+            self.assertTrue(locales)
+        finally:
+            guest_collect.available_timezones = orig
+
+    def test_collect_candidates_rotates_away_from_429_and_harvests_exits(self):
+        direct_signups = {"count": 0}
+        minted = {"count": 0}
+        per_jwt_clients: dict[str, int] = {}
+        used_proxies: list[str] = []
+
+        class FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._payload
+
+        class FakeSession:
+            def __init__(self, proxy_url: str):
+                self.proxy_url = proxy_url
+                self.headers: dict[str, str] = {}
+
+            def get(self, url: str, **_kwargs):
+                assert url.endswith("/network/provider-locations")
+                return FakeResp(200, {
+                    "locations": [
+                        {"country_location_id": "loc-us", "country_code": "us", "name": "United States", "stable": True, "provider_count": 500},
+                        {"country_location_id": "loc-bad", "country_code": "zz", "name": "Tiny", "stable": False, "provider_count": 1},
+                    ]
+                })
+
+            def post(self, url: str, json=None, **_kwargs):
+                if url.endswith("/auth/network-create"):
+                    used_proxies.append(self.proxy_url)
+                    if self.proxy_url == "":
+                        direct_signups["count"] += 1
+                        if direct_signups["count"] > 1:
+                            return FakeResp(429, {"error": {"message": "Too many accounts"}})
+                    minted["count"] += 1
+                    jwt = f"jwt-{minted['count']}"
+                    per_jwt_clients[jwt] = 0
+                    return FakeResp(200, {"network": {"by_jwt": jwt}})
+                if url.endswith("/network/auth-client"):
+                    jwt = self.headers["authorization"].split(" ", 1)[1]
+                    per_jwt_clients[jwt] += 1
+                    if per_jwt_clients[jwt] > 1:
+                        return FakeResp(200, {"error": {"client_limit_exceeded": True, "upgrade_required": True, "message": "limit 1"}})
+                    idx = minted["count"]
+                    token = f"018bab1d4ea04bd2d15a683802e087{idx:04d}"
+                    return FakeResp(200, {
+                        "client_id": f"cid-{idx}",
+                        "proxy_config_result": {
+                            "auth_token": token,
+                            "http_proxy_url": "http://proxy.bringyour.example:8080",
+                            "https_proxy_url": f"https://{token}.proxy.bringyour.example:443",
+                        },
+                    })
+                return FakeResp(404, {})
+
+            def close(self):
+                pass
+
+        rotator = guest_collect.GuestProxyRotator([""])
+        got = guest_collect.collect_candidates_batch(
+            count=4,
+            enable_wg=False,
+            rotator=rotator,
+            session_factory=FakeSession,
+        )
+        self.assertEqual(len(got), 4)
+        self.assertTrue(all(item.country_code == "US" for item in got))
+        self.assertTrue(any(p.startswith("http://018bab1d") for p in used_proxies))
+
+    def test_replenish_falls_back_to_std_when_free_tier_omits_wg_config(self):
+        seq = {"n": 0}
+
+        class FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return self._payload
+
+        class FakeSession:
+            def __init__(self, _proxy_url: str = ""):
+                self.headers: dict[str, str] = {}
+
+            def get(self, _url: str, **_kwargs):
+                return FakeResp(200, {"locations": [{"country_location_id": "loc-de", "country_code": "de", "stable": True, "provider_count": 200}]})
+
+            def post(self, url: str, **_kwargs):
+                if url.endswith("/auth/network-create"):
+                    seq["n"] += 1
+                    return FakeResp(200, {"network": {"by_jwt": f"jwt-{seq['n']}"}})
+                idx = seq["n"]
+                token = f"abcdef0123456789abcdef012345{idx:04d}"
+                return FakeResp(200, {
+                    "client_id": f"cid-{idx}",
+                    "proxy_config_result": {
+                        "auth_token": token,
+                        "http_proxy_url": f"http://proxy{idx}.bringyour.example:8080",
+                        "https_proxy_url": f"https://{token}.proxy.bringyour.example:443",
+                        "wg_config": None,
+                    },
+                })
+
+            def close(self):
+                pass
+
+        rotator = guest_collect.GuestProxyRotator([f"http://seed-{i}.example:8080" for i in range(10)])
+        std_verified, wg_verified, stats = guest_refresh.replenish_verified_guest_pools(
+            std_target=3,
+            wg_target=3,
+            max_rounds=4,
+            rotator=rotator,
+            collect_fn=lambda **kw: guest_collect.collect_candidates_batch(session_factory=FakeSession, **kw),
+            audit_fn=lambda uris, _r: list(uris),
+        )
+        self.assertEqual(len(wg_verified), 0)
+        self.assertEqual(len(std_verified), 6)
+        self.assertEqual(stats["wg_fallback_to_std"], 3)
+
+    def test_bootstrap_manifest_filters_connectors_and_prioritizes_runtime_nodes(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                assert self.path == "/api/manifest/aggregator-global"
+                raw = json.dumps({
+                    "success": True,
+                    "sources": [
+                        {"id": "conn_ech_workers_pref_1", "kind": "connector", "enabled": True, "input": "https://edge.example.workers.dev"},
+                        {"id": "proxy_guest_node_1", "kind": "proxy_uri", "enabled": True, "input": "http://guest@example.com:8080"},
+                        {"id": "proxy_runtime_node_1", "kind": "proxy_uri", "enabled": True, "input": "trojan://agg@192.0.2.1:443#agg"},
+                        {"id": "proxy_runtime_node_2", "kind": "proxy_uri", "enabled": False, "input": "trojan://disabled@192.0.2.2:443"},
+                    ],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            orig_send = guest_bootstrap.requests.Session.send
+
+            def local_redirect(session_self, prepared, **kwargs):
+                parsed = urllib.parse.urlsplit(prepared.url)
+                prepared.url = f"http://127.0.0.1:{server.server_port}{parsed.path}"
+                return orig_send(session_self, prepared, **kwargs)
+
+            guest_bootstrap.requests.Session.send = local_redirect
+            try:
+                uris = guest_bootstrap.fetch_manifest_bootstrap_uris("https://ep-main-misub.pages.dev", "tok")
+                self.assertEqual(uris, ["trojan://agg@192.0.2.1:443#agg", "http://guest@example.com:8080"])
+                with guest_bootstrap.bootstrap_collect_proxies(
+                    pages_origin="https://ep-main-misub.pages.dev",
+                    manifest_token="tok",
+                    image="",
+                ) as fallback_proxies:
+                    self.assertEqual(fallback_proxies, [""])
+            finally:
+                guest_bootstrap.requests.Session.send = orig_send
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_parse_wireguard_ini_to_uri_encodes_keys_and_parameters(self):
         uri, dedupe = guest_collect.parse_wireguard_ini_to_uri(SAMPLE_WG_CONF, "UR-WG-DE-1")

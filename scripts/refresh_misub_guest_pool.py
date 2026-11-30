@@ -9,15 +9,15 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
-from pathlib import Path
 from typing import Any
+import urllib.parse
 
 import requests
 
@@ -26,7 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from urnetwork_guest_collect import GuestCandidate, collect_candidates_batch  # noqa: E402
+from easyproxy_guest_bootstrap import bootstrap_collect_proxies  # noqa: E402
+from urnetwork_guest_collect import GuestCandidate, GuestProxyRotator, collect_candidates_batch  # noqa: E402
 
 
 PROFILE_ID = "aggregator-global"
@@ -152,6 +153,7 @@ def replenish_verified_guest_pools(
     country_codes: list[str] | None = None,
     strong_privacy_required: bool = False,
     proxy: str = "",
+    rotator: GuestProxyRotator | None = None,
     collect_fn: Any = collect_candidates_batch,
     audit_fn: Any = None,
 ) -> tuple[list[str], list[str], dict[str, int]]:
@@ -161,36 +163,32 @@ def replenish_verified_guest_pools(
     if audit_fn is None:
         raise ValueError("audit_fn is required")
 
+    if rotator is None and collect_fn is collect_candidates_batch:
+        rotator = GuestProxyRotator([proxy.strip()])
+
     std_verified: list[str] = []
     wg_verified: list[str] = []
     seen_collect_keys: set[str] = set()
     seen_verified_identities: set[str] = set()
-    stats = {"rounds": 0, "std_collected": 0, "wg_collected": 0, "discarded": 0}
+    stats = {"rounds": 0, "std_collected": 0, "wg_collected": 0, "discarded": 0, "wg_fallback_to_std": 0}
+    effective_std_target = std_target
+    effective_wg_target = wg_target
 
     for round_idx in range(1, max_rounds + 1):
-        need_std = max(0, std_target - len(std_verified))
-        need_wg = max(0, wg_target - len(wg_verified))
+        if rotator is not None and rotator.wg_unavailable_on_free_tier and len(wg_verified) < effective_wg_target:
+            shifted = effective_wg_target - len(wg_verified)
+            effective_std_target += shifted
+            effective_wg_target = len(wg_verified)
+            stats["wg_fallback_to_std"] += shifted
+
+        need_std = max(0, effective_std_target - len(std_verified))
+        need_wg = max(0, effective_wg_target - len(wg_verified))
         if need_std == 0 and need_wg == 0:
             break
 
         stats["rounds"] = round_idx
         batch_candidates: list[GuestCandidate] = []
-
-        if need_std > 0:
-            ask_std = max(5, math.ceil(need_std * overfetch_ratio))
-            got_std = collect_fn(
-                count=ask_std,
-                enable_wg=False,
-                strong_privacy_required=strong_privacy_required,
-                country_codes=country_codes,
-                proxy=proxy,
-                seen_keys=seen_collect_keys,
-                sequence_offset=stats["std_collected"],
-            )
-            for item in got_std:
-                seen_collect_keys.add(item.dedupe_key)
-            stats["std_collected"] += len(got_std)
-            batch_candidates.extend(got_std)
+        extra_kwargs: dict[str, Any] = {"rotator": rotator} if rotator is not None else {}
 
         if need_wg > 0:
             ask_wg = max(5, math.ceil(need_wg * overfetch_ratio))
@@ -202,13 +200,43 @@ def replenish_verified_guest_pools(
                 proxy=proxy,
                 seen_keys=seen_collect_keys,
                 sequence_offset=stats["wg_collected"],
+                **extra_kwargs,
             )
             for item in got_wg:
                 seen_collect_keys.add(item.dedupe_key)
-            stats["wg_collected"] += len(got_wg)
+                if item.enable_wg:
+                    stats["wg_collected"] += 1
+                else:
+                    stats["std_collected"] += 1
             batch_candidates.extend(got_wg)
 
+            if rotator is not None and rotator.wg_unavailable_on_free_tier and len(wg_verified) < effective_wg_target:
+                shifted = effective_wg_target - len(wg_verified)
+                effective_std_target += shifted
+                effective_wg_target = len(wg_verified)
+                stats["wg_fallback_to_std"] += shifted
+                need_std = max(0, effective_std_target - len(std_verified))
+
+        if need_std > 0:
+            ask_std = max(5, math.ceil(need_std * overfetch_ratio))
+            got_std = collect_fn(
+                count=ask_std,
+                enable_wg=False,
+                strong_privacy_required=strong_privacy_required,
+                country_codes=country_codes,
+                proxy=proxy,
+                seen_keys=seen_collect_keys,
+                sequence_offset=stats["std_collected"],
+                **extra_kwargs,
+            )
+            for item in got_std:
+                seen_collect_keys.add(item.dedupe_key)
+            stats["std_collected"] += len(got_std)
+            batch_candidates.extend(got_std)
+
         if not batch_candidates:
+            if rotator is not None and not rotator.has_available_capacity():
+                break
             continue
 
         candidate_by_identity = {_uri_identity(c.uri): c for c in batch_candidates}
@@ -223,10 +251,10 @@ def replenish_verified_guest_pools(
             original = candidate_by_identity.get(ident)
             final_uri = original.uri if original is not None else raw_uri
             is_wg = final_uri.lower().startswith("wireguard://")
-            if is_wg and len(wg_verified) < wg_target:
+            if is_wg and len(wg_verified) < effective_wg_target:
                 wg_verified.append(final_uri)
                 seen_verified_identities.add(ident)
-            elif not is_wg and len(std_verified) < std_target:
+            elif not is_wg and len(std_verified) < effective_std_target:
                 std_verified.append(final_uri)
                 seen_verified_identities.add(ident)
 
@@ -287,10 +315,7 @@ def compute_guest_sync_payload(
     old_subs = before["subscriptions"]
     old_profiles = before["profiles"]
 
-    retained_subs = [copy.deepcopy(row) for row in old_subs if not _is_guest_id(row.get("id", ""))]
     guest_rows = [build_guest_source(uri, idx, audit_id) for idx, uri in enumerate(verified_uris, start=1)]
-    desired_subs = retained_subs + guest_rows
-
     old_sub_map = {row["id"]: row for row in old_subs if _is_guest_id(row.get("id", ""))}
     new_sub_map = {row["id"]: row for row in guest_rows}
     sub_diff = {
@@ -309,7 +334,6 @@ def compute_guest_sync_payload(
         if target_profile.get("enabled", True) is not True:
             raise RuntimeError("aggregator-global profile is disabled")
         preserved_non_guest = [sid for sid in (target_profile.get("manualNodes") or []) if not _is_guest_id(sid)]
-        # Keep runtime nodes, guest nodes, and connectors aggregated together without duplicates.
         merged_manual: list[str] = []
         for sid in preserved_non_guest + guest_ids:
             if sid and sid not in merged_manual:
@@ -415,7 +439,6 @@ def sync_verified_guest_nodes_to_misub(
         agg_in_manifest = [row for row in sources if str(row.get("id", "")).startswith("proxy_runtime_node_")]
         conn_in_manifest = [row for row in sources if row.get("kind") == "connector"]
         if len(guest_in_manifest) != len(verified_uris):
-            # Deduping in MiSub only collapses identical inputs; ensure all expected guest URIs are present.
             manifest_inputs = {str(row.get("input") or "") for row in sources}
             if not all(uri in manifest_inputs for uri in verified_uris):
                 raise RuntimeError(
@@ -497,17 +520,30 @@ def main() -> int:
             audit_id=f"guest-{run_tag}-r{round_idx}",
         )
 
-    std_verified, wg_verified, stats = replenish_verified_guest_pools(
-        std_target=args.std_target,
-        wg_target=args.wg_target,
-        max_rounds=args.max_rounds,
-        country_codes=country_codes,
-        strong_privacy_required=args.strong_privacy,
-        proxy=upstream_proxy,
-        audit_fn=_audit_batch,
-    )
+    with bootstrap_collect_proxies(
+        pages_origin=pages_origin,
+        manifest_token=manifest_token,
+        image=args.image,
+        explicit_proxy=upstream_proxy,
+    ) as seed_proxies:
+        rotator = GuestProxyRotator(seed_proxies)
+        std_verified, wg_verified, stats = replenish_verified_guest_pools(
+            std_target=args.std_target,
+            wg_target=args.wg_target,
+            max_rounds=args.max_rounds,
+            country_codes=country_codes,
+            strong_privacy_required=args.strong_privacy,
+            proxy=upstream_proxy,
+            rotator=rotator,
+            audit_fn=_audit_batch,
+        )
 
-    if (len(std_verified) < args.std_target or len(wg_verified) < args.wg_target) and not args.allow_partial:
+    total_target = args.std_target + args.wg_target
+    if stats.get("wg_fallback_to_std", 0) > 0:
+        incomplete = len(std_verified) + len(wg_verified) < total_target
+    else:
+        incomplete = len(std_verified) < args.std_target or len(wg_verified) < args.wg_target
+    if incomplete and not args.allow_partial:
         raise RuntimeError(
             f"replenishment did not reach full target within {stats['rounds']} rounds: "
             f"std={len(std_verified)}/{args.std_target}, wg={len(wg_verified)}/{args.wg_target}"
@@ -545,6 +581,7 @@ def main() -> int:
         "total_guest_verified": len(combined),
         "rounds": stats["rounds"],
         "discarded_candidates": stats["discarded"],
+        "wg_fallback_to_std": stats.get("wg_fallback_to_std", 0),
         "manifest": sync_summary,
     }
     print(json.dumps(safe_report, ensure_ascii=False, indent=2))
@@ -557,5 +594,3 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"EASYPROXY_GUEST_REFRESH_FAILED: {exc}", file=sys.stderr)
         raise SystemExit(1)
-
-
