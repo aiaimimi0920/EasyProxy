@@ -49,7 +49,7 @@ try:
         ensure_image,
         get_free_port,
         get_free_port_range_start,
-        load_connectors,
+        load_connectors, load_proxy_uris,
         load_policy,
         normalize_list,
         run,
@@ -80,7 +80,7 @@ except ImportError:
         ensure_image,
         get_free_port,
         get_free_port_range_start,
-        load_connectors,
+        load_connectors, load_proxy_uris,
         load_policy,
         normalize_list,
         run,
@@ -129,7 +129,7 @@ def main() -> int:
     policy = load_policy()
 
     subscriptions = normalize_list(args.subscription)
-    proxy_uris = normalize_list(args.proxy_uri)
+    proxy_uris = load_proxy_uris(args.proxy_uri, os.environ.get("EASYPROXY_AUDIT_PROXY_URIS_FILE", ""))
     fallback_subscriptions = normalize_list(args.fallback_subscription)
     detour_source_refs = normalize_list(args.detour_source_ref)
     required_stable_source_refs = normalize_list(args.require_stable_source_ref)

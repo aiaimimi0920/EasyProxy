@@ -17,6 +17,7 @@ from coordination import Coordinator, Permit
 
 PROFILE = "aggregator-global"
 RUNTIME_PREFIX = "proxy_runtime_node"
+GUEST_PREFIX = "proxy_guest_node"
 ECH_PREFIX = "conn_ech_workers_pref"
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -52,8 +53,8 @@ class MiSubAPI:
 
     def request(self, method: str, path: str, body=None) -> dict:
         require((method, path) in {("POST", "/api/login"), ("POST", "/api/backup/export"),
-                                  ("POST", "/api/sba/managed-sync"), ("GET", "/api/settings"),
-                                  ("GET", "/api/manifest/" + PROFILE)}, "PATH")
+                                  ("POST", "/api/sba/managed-sync"), ("POST", "/api/sba/guest-sync"),
+                                  ("GET", "/api/settings"), ("GET", "/api/manifest/" + PROFILE)}, "PATH")
         headers = {"Origin": self.origin, "Cache-Control": "no-cache"}
         if path.startswith("/api/manifest/"):
             headers["Authorization"] = "Bearer " + self.manifest_token
@@ -62,6 +63,8 @@ class MiSubAPI:
                                       timeout=(10, 60), allow_redirects=False, stream=True) as response:
                 if path == "/api/login" and response.status_code in (401, 403):
                     require(False, "LOGIN_DENIED")
+                if path == "/api/sba/guest-sync" and response.status_code == 409:
+                    require(False, "CONCURRENT_EDIT")
                 require(response.status_code == 200, "REQUEST_UNKNOWN")
                 raw = bytearray()
                 for chunk in response.iter_content(65536):
@@ -109,10 +112,6 @@ def _managed(row: dict) -> bool:
 
 
 def _guest_verified_ids(sources: list[dict], existing_profile: dict | None, runtime_uris: set[str]) -> list[str]:
-    # Refresh only preserves explicit membership in a private profile. Do not
-    # publish credential-bearing URIs or silently reattach a removed source.
-    if not existing_profile or existing_profile.get("isPublic", False) is not False:
-        return []
     valid = {
         row["id"]: row
         for row in sources
@@ -135,6 +134,10 @@ def _guest_verified_ids(sources: list[dict], existing_profile: dict | None, runt
     seen_inputs = set(runtime_uris)
     for sid in (existing_profile or {}).get("manualNodes") or []:
         if sid in valid and valid[sid]["input"] not in seen_inputs:
+            ordered.append(sid)
+            seen_inputs.add(valid[sid]["input"])
+    for sid in sorted(valid, key=lambda key: int(key.rsplit("_", 1)[1])):
+        if valid[sid]["input"] not in seen_inputs:
             ordered.append(sid)
             seen_inputs.add(valid[sid]["input"])
     return ordered

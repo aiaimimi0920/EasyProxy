@@ -217,7 +217,7 @@ for (const purpose of ['production', 'preview']) test(`MiSub actual Pages Functi
         const before = await snapshot();
         for (const [method, pathname] of [['GET', '/cron'], ['POST', '/api/cron'], ['GET', '/api/data'],
             ['POST', '/api/backup/restore'], ['POST', '/api/settings'], ['POST', '/api/misubs'],
-            ['GET', '/sub/aggregator-global'], ['GET', '/api/aggregator/sync']]) {
+            ['POST', '/api/sba/guest-sync'], ['GET', '/sub/aggregator-global'], ['GET', '/api/aggregator/sync']]) {
             const response = await mf.dispatchFetch('https://misub.invalid' + pathname, { method, headers,
                 ...(method === 'POST' ? { body: '{}' } : {}) });
             assert.equal(response.status, 403, pathname);

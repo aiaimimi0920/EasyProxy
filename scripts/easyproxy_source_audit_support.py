@@ -127,6 +127,18 @@ def normalize_list(values: list[str]) -> list[str]:
         result.append(item)
     return result
 
+
+def load_proxy_uris(cli_values: list[str], file_env_value: str = "") -> list[str]:
+    merged = list(cli_values)
+    file_path = file_env_value.strip()
+    if file_path:
+        raw = Path(file_path).read_text(encoding="utf-8")
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                merged.append(stripped)
+    return normalize_list(merged)
+
 def load_connectors(connectors_json: str) -> list[dict[str, Any]]:
     if not connectors_json.strip():
         return []
