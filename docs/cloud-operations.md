@@ -669,10 +669,13 @@ preview 不访问真实机场、不执行生产额度过滤；认证和隔离规
 
 <a id="writer-idle-update-repair"></a>
 
-## WRITER_UNKNOWN 升级恢复
+## 未占锁 UNKNOWN 升级恢复
 
-`v1.0.26` 使用正常 `update` 升级，继承原实例数据、资源和秘密（亦支持 SpringBok 显式启用 `rotateApplicationSecrets` 同实例秘密轮换）；不再声明绑定旧版本的一次性修复动作。
-`v1.0.23` 的声明保留在测试历史夹具中，不能将其恢复许可扩展到新版本。发布声明及本地检查不代表生产升级完成，须以 SpringBok 的认证回执和实际版本核对为准。
+`v1.0.30` 声明单一 SpringBok 修复动作 `continue-generation-config-idle-update`，用于承接任务
+`dc-d81b0332e3874008bb3d9b80cb80d20d` 在取得持久 writer 之前产生的准确
+`EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN` 回执。平台请求的 previous 为失败目标 `1.0.29`，
+实际云端 active、Edge/Pages 公开版本及稳定产物仍须核实为 `1.0.28` 且 writer 空闲；随后执行完整正常
+`update`（备份、数据保留校验、迁移、发布、真实消费审计与同步）。`v1.0.23` 的历史恢复记录保留在测试夹具中，不能复用于其他版本。发布声明及本地检查不代表生产升级完成，须以 SpringBok 的认证回执和实际版本核对为准。
 
 `v1.0.23` 声明单一 SpringBok 修复动作 `continue-writer-idle-update`，用于恢复任务
 `dc-11293c42b5134efabfefb45113f1691b` 的准确 `EASYPROXY_SBA_WRITER_UNKNOWN` 回执。
