@@ -178,6 +178,27 @@ def test_prior_stable_drift_stops_without_repair_or_any_promotion_write():
     assert objects.objects["subs/effective.txt"].body == b"drift"
 
 
+def test_private_cache_count_still_verified_via_store_without_promotion_writes():
+    _, objects, public, old, _ = deployed()
+    stable = objects.get("manifests/stable.json")
+    manifest = json.loads(stable.body)
+    manifest["counts"]["sources"] = 2
+    for key in ("manifests/stable.json", f"releases/{old.operation_id}/manifest.json"):
+        objects.objects[key] = Object(_encode(manifest), stable.etag)
+    writes = list(objects.writes)
+    with pytest.raises(ArtifactError, match="COUNTS"):
+        publish._previous(objects, public, OLD)
+    assert objects.writes == writes
+
+
+def test_previous_private_bytes_do_not_depend_on_the_old_workers_public_policy():
+    _, objects, public, old, _ = deployed()
+    public.seen.clear()
+    _, _, prior = publish._previous(objects, public, OLD)
+    assert prior["internal/crawledsubs.json"].body == old.artifacts["internal/crawledsubs.json"]
+    assert set(public.seen) == set(publish.ARTIFACTS.values()) - {"internal/crawledsubs.json"}
+
+
 @pytest.mark.parametrize("mutation", [lambda b: b.update({"_sba/control-v1.json": b"private"}),
                                     lambda b: b.update({"subs/clash.yaml": b"empty"}),
                                     lambda b: b.update({"subs/singbox.json": b"{}"}),

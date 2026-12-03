@@ -87,13 +87,9 @@ func performHTTPProbeRequest(ctx context.Context, conn net.Conn, reader *bufio.R
 		return 0, 0, fmt.Errorf("read response: %w", err)
 	}
 	duration := time.Since(start)
-	parts := strings.Fields(strings.TrimSpace(statusLine))
-	if len(parts) < 2 {
-		return 0, 0, fmt.Errorf("invalid status line: %q", strings.TrimSpace(statusLine))
-	}
-	var status int
-	if _, err := fmt.Sscanf(parts[1], "%d", &status); err != nil {
-		return 0, 0, fmt.Errorf("parse status line %q: %w", strings.TrimSpace(statusLine), err)
+	status, err := probeHTTPStatus(statusLine)
+	if err != nil {
+		return 0, 0, err
 	}
 	for {
 		line, err := reader.ReadString('\n')
@@ -136,14 +132,14 @@ func nextProbeTargetContext(parent context.Context, remainingTargets int) (conte
 
 func validateProbeStatus(target monitor.ProbeTargetSpec, status int) error {
 	if status == 407 {
-		return fmt.Errorf("%w: HTTP status %d from %s", monitor.ErrUpstreamAuthenticationRequired, status, target.Original)
+		return fmt.Errorf("%w: HTTP status %d from %s", monitor.ErrUpstreamAuthenticationRequired, status, probeTargetLabel(target))
 	}
 	if probeTargetRequiresStrictSuccessStatus(target) {
 		if status < 200 || status >= 400 {
-			return fmt.Errorf("unexpected HTTP status %d from %s", status, target.Original)
+			return fmt.Errorf("unexpected HTTP status %d from %s", status, probeTargetLabel(target))
 		}
 	} else if status < 200 || status >= 500 || isRejectedProbeClientErrorStatus(status) {
-		return fmt.Errorf("unexpected HTTP status %d from %s", status, target.Original)
+		return fmt.Errorf("unexpected HTTP status %d from %s", status, probeTargetLabel(target))
 	}
 	return nil
 }
@@ -304,13 +300,9 @@ func connectHTTPProxy(ctx context.Context, conn net.Conn, target monitor.ProbeTa
 	if err != nil {
 		return fmt.Errorf("read CONNECT response: %w", err)
 	}
-	parts := strings.Fields(strings.TrimSpace(statusLine))
-	if len(parts) < 2 {
-		return fmt.Errorf("invalid CONNECT status line: %q", strings.TrimSpace(statusLine))
-	}
-	var status int
-	if _, err := fmt.Sscanf(parts[1], "%d", &status); err != nil {
-		return fmt.Errorf("parse CONNECT status %q: %w", strings.TrimSpace(statusLine), err)
+	status, err := probeHTTPStatus(statusLine)
+	if err != nil {
+		return fmt.Errorf("CONNECT: %w", err)
 	}
 	if status < 200 || status >= 300 {
 		if status == 407 {
@@ -343,7 +335,7 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 		conn, err := dialContextTCP(targetCtx, proxyAddress)
 		if err != nil {
 			cancel()
-			errs = append(errs, fmt.Sprintf("%s proxy dial: %v", target.Original, err))
+			errs = append(errs, fmt.Sprintf("%s proxy dial: %v", probeTargetLabel(target), err))
 			continue
 		}
 		err = connectHTTPProxy(targetCtx, conn, target)
@@ -353,7 +345,7 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, err
 			}
-			errs = append(errs, fmt.Sprintf("%s proxy connect: %v", target.Original, err))
+			errs = append(errs, fmt.Sprintf("%s proxy connect: %v", probeTargetLabel(target), err))
 			continue
 		}
 		if target.Scheme == "tcp" {
@@ -368,7 +360,7 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, err
 			}
-			errs = append(errs, fmt.Sprintf("%s proxy probe: %v", target.Original, err))
+			errs = append(errs, fmt.Sprintf("%s proxy probe: %v", probeTargetLabel(target), err))
 			continue
 		}
 		return duration, nil
@@ -391,7 +383,7 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 			if classified := upstreamProxyError(outbound, err); errors.Is(classified, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, classified
 			}
-			errs = append(errs, fmt.Sprintf("%s dial: %v", target.Original, err))
+			errs = append(errs, fmt.Sprintf("%s dial: %v", probeTargetLabel(target), err))
 			continue
 		}
 		if target.Scheme == "tcp" {
@@ -406,7 +398,7 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, err
 			}
-			errs = append(errs, fmt.Sprintf("%s probe: %v", target.Original, err))
+			errs = append(errs, fmt.Sprintf("%s probe: %v", probeTargetLabel(target), err))
 			continue
 		}
 		return duration, nil

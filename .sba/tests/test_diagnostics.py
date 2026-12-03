@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import execute as entry
 from diagnostics import STAGES, PROMOTION_REASONS, StageError, phase, safe_error_code
 from artifact_store import ArtifactError
+from audit_image import AuditImageError
+from audit_runner import AuditStoppedError
 from coordination import CoordinationError
 from test_pristine_repair import request_fixture
 from test_request import parse
@@ -120,3 +122,23 @@ def test_promotion_rejects_unknown_or_forged_coordination_classification(error):
         with phase('PROMOTION'):
             raise error
     assert safe_error_code(caught.value) == 'EASYPROXY_SBA_PROMOTION_UNKNOWN'
+
+
+@pytest.mark.parametrize("error, reason", [
+    (AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_BUDGET"), "TIME_BUDGET"),
+    (AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_PROCESS_START"), "PROCESS_START"),
+    (AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_PROCESS_TIMEOUT"), "PROCESS_TIMEOUT"),
+    (AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_PROCESS_WAIT"), "PROCESS_WAIT"),
+    (AuditImageError("EASYPROXY_SBA_AUDIT_IMAGE"), "IMAGE"),
+    (ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_RESULT"), "RESULT"),
+    (RuntimeError("EASYPROXY_SBA_ARTIFACT_AUDIT_PROCESS_EXIT"), None),
+    (AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_PROCESS_EXIT private-body"), None),
+    (ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_RESULT", "private-body"), None),
+    (ArtifactError(["private-body"]), None),
+])
+def test_audit_exports_only_an_exact_typed_reason(error, reason):
+    with pytest.raises(StageError) as caught:
+        with phase("AUDIT"):
+            raise error
+    assert caught.value.reason == reason
+    assert safe_error_code(caught.value) == "EASYPROXY_SBA_AUDIT" + ("_" + reason if reason else "") + "_UNKNOWN"

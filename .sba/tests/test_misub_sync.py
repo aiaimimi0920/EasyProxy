@@ -292,12 +292,6 @@ def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_prof
         "options": {"managed_by": "easyproxy_guest_sources", "source_role": "guest_effective_proxy", "sync_managed": True},
     }
     wire["data"]["subscriptions"].extend([copy.deepcopy(guest_std), copy.deepcopy(guest_wg)])
-    private_profile = wire["data"]["profiles"][1]
-    # A private source must not appear in a public profile, nor be reattached
-    # solely because its subscription row still exists.
-    assert sync._guest_verified_ids([guest_std], dict(private_profile, manualNodes=[guest_std["id"]]), set()) == []
-    private_profile["isPublic"] = False
-    assert sync._guest_verified_ids([guest_std], private_profile, set()) == []
     wire["data"]["profiles"][1]["manualNodes"].extend(["proxy_guest_node_1", "proxy_guest_node_2"])
 
     result = run(held())

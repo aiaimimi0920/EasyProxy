@@ -100,6 +100,27 @@ def test_confirmed_stopped_audit_failure_can_abort_but_still_fails(refreshed, mo
     assert "promotion" not in refreshed[-2]["order"]
 
 
+@pytest.mark.parametrize("stopped, internal, reason", [
+    (True, "PUBLIC_UNKNOWN", "CANDIDATE_READBACK"),
+    (True, "AUDIT_PROCESS_EXIT", "PROCESS_EXIT"),
+    (False, "AUDIT_CLEANUP_UNKNOWN", "CLEANUP"),
+    (False, "AUDIT_TERMINATION_UNKNOWN", "TERMINATION"),
+    (False, "AUDIT_EVIDENCE_UNKNOWN", "EVIDENCE"),
+])
+def test_audit_diagnostic_does_not_change_writer_fence(refreshed, monkeypatch, stopped, internal, reason):
+    from artifact_store import ArtifactError
+    from audit_runner import AuditStoppedError
+    def failed(owner, permit, *_args, **_kwargs):
+        owner.claim_stage(permit, "aggregator-audit")
+        raise (AuditStoppedError if stopped else ArtifactError)("EASYPROXY_SBA_ARTIFACT_" + internal)
+    monkeypatch.setattr(refresh, "audit_candidate", failed)
+    with pytest.raises(StageError) as caught:
+        run(refreshed)
+    assert str(caught.value) == "EASYPROXY_SBA_AUDIT_" + reason + "_UNKNOWN"
+    assert (state(refreshed[-3])["writer"] is None) is stopped
+    assert "promotion" not in refreshed[-2]["order"]
+
+
 def test_abort_failure_reports_writer_uncertainty_not_audit_success(refreshed, monkeypatch):
     from coordination import StoreUnknown
     refreshed[-2]["fail"] = "candidate"

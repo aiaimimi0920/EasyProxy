@@ -202,7 +202,8 @@ def test_real_failure_kills_process_group_and_does_not_repeat_claimed_cleanup(tm
     import time
     from deadline import action_deadline
     budget = action_deadline(time.monotonic() + .8) if termination == "deadline" else nullcontext()
-    with pytest.raises(ArtifactError, match="AUDIT_UNKNOWN"):
+    reason = "PROCESS_TIMEOUT" if termination in ("timeout", "deadline") else "PROCESS_EXIT"
+    with pytest.raises(audit_runner.AuditStoppedError, match="AUDIT_" + reason + "$"):
         with budget:
             audit_runner.run_audit([sys.executable, "-c", script, str(child_pid)], tmp_path, dict(os.environ),
                                    lifecycle=lifecycle, timeout=1)
@@ -221,6 +222,15 @@ def test_cleanup_unknown_does_not_claim_audit_stopped(tmp_path):
         audit_runner.run_audit([sys.executable, "-c", "raise SystemExit(1)"], tmp_path, dict(os.environ),
                                lifecycle=lifecycle, timeout=1)
     assert not isinstance(error.value, audit_runner.AuditStoppedError)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires actual Linux process-group semantics")
+def test_missing_audit_executable_reports_start_failure_only_after_cleanup(tmp_path):
+    lifecycle = Mock(spec=AuditContainer, journal=tmp_path / "attempt.json")
+    with pytest.raises(audit_runner.AuditStoppedError, match="AUDIT_PROCESS_START$"):
+        audit_runner.run_audit([str(tmp_path / "missing")], tmp_path, dict(os.environ), lifecycle=lifecycle, timeout=1)
+    lifecycle.cleanup.assert_called_once()
+    lifecycle.assert_absent.assert_called_once()
 
 
 def test_audit_container_rm_uses_extended_timeout(tmp_path, monkeypatch):
@@ -286,7 +296,7 @@ def test_aggregator_audit_couples_timeouts_and_wraps_preclaim_failures(tmp_path,
     # 2. Insufficient remaining ITIMER_REAL (< 300s) fails fast with AuditStoppedError before claiming stage.
     monkeypatch.setattr(agg_audit.signal, "ITIMER_REAL", 0, raising=False)
     monkeypatch.setattr(agg_audit.signal, "getitimer", lambda *_: (250.0, 0.0), raising=False)
-    with pytest.raises(audit_runner.AuditStoppedError, match="AUDIT_UNKNOWN"):
+    with pytest.raises(audit_runner.AuditStoppedError, match="AUDIT_BUDGET$"):
         agg_audit.audit_candidate(owner_coord, permit, candidate, public, root, tmp_path / "out2", image=image)
 
     # 3. Remaining ITIMER_REAL (800s) bounds audit_timeout=560 and scenario_timeout=380.

@@ -8,7 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import aggregator_build as build
-from diagnostics import StageError, safe_error_code
+from artifact_store import ArtifactError
+from diagnostics import StageError, phase, result_diagnostics, safe_error_code
 from test_aggregator_build import template
 
 
@@ -98,3 +99,62 @@ def test_success_keeps_original_bodies_and_single_generation_call(tmp_path, monk
     assert set(bodies) == build.RAW
     assert bodies["subs/v2ray.txt"] == bodies["subs/mixed.txt"]
     assert calls == ["config", "generation"]
+
+
+@pytest.mark.parametrize("code", [
+    "SECRETS", "BUILD_CONFIG", "CONFIG", "OUTPUT", "SOURCE_CACHE", "INPUT", "FORMAT", "EMPTY",
+    "SUBSCRIPTION_URL", "SUBSCRIPTION_FETCH", "SUBSCRIPTION_EMPTY", "SUBSCRIPTION_SIZE", "SUBSCRIPTION_OUTPUT",
+])
+def test_config_keeps_error_identity_and_reports_only_a_fixed_subcode(code):
+    with pytest.raises(StageError) as caught, phase("GENERATION_CONFIG"):
+        raise ArtifactError("EASYPROXY_SBA_ARTIFACT_" + code)
+    assert safe_error_code(caught.value) == "EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN"
+    assert result_diagnostics(caught.value) == {"failedStep": "generation-config", "providerCode": code}
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("EASYPROXY_SBA_ARTIFACT_CONFIG"), ArtifactError(PRIVATE),
+    ArtifactError("EASYPROXY_SBA_ARTIFACT_CONFIG " + PRIVATE),
+    ArtifactError("EASYPROXY_SBA_ARTIFACT_CONFIG", PRIVATE), ArtifactError([PRIVATE]),
+    ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_RESULT"), build.GenerationOutputError("public-clash", "missing"),
+])
+def test_config_does_not_export_unrecognized_errors(error):
+    with pytest.raises(StageError) as caught, phase("GENERATION_CONFIG"):
+        raise error
+    assert result_diagnostics(caught.value) == {"failedStep": "generation-config"}
+    assert PRIVATE not in str(caught.value)
+
+
+def test_registered_fetch_failure_stops_update_before_migration_and_publication(tmp_path, monkeypatch):
+    import application
+    import subscription_sources
+    from request import SECRETS
+    from result import write_result
+    from test_request import fixture as request_fixture, parse
+    from test_subscription_sources import Response, Session
+
+    root, output, calls = fixture(tmp_path, monkeypatch)
+    request = parse(request_fixture("update"))
+    session = Session([Response(status=403)])
+    monkeypatch.setattr(subscription_sources, "secure_session", lambda: session)
+    monkeypatch.setattr(application, "load_previous_inputs", lambda *_: {
+        "internal/crawledsubs.json": b'{"https://fixture.invalid/sub":{}}',
+        "subs/clash.yaml": b"proxies: [{name: fixture}]\n",
+    })
+    monkeypatch.setattr(application, "load_registered_subscriptions", lambda *_: [
+        {"id": PRIVATE, "url": "https://fixture.invalid/" + PRIVATE, "user_agent": "clash.meta"}])
+    for name in ("inspect_checkout", "prepare_linux_tools", "build_runtime", "build_image", "build_sealer"):
+        monkeypatch.setattr(application, name, lambda *_: None)
+    for name in ("build_cli", "prepare_migration", "deploy_suite"):
+        monkeypatch.setattr(application, name, lambda *_a, **_kw: pytest.fail("unexpected migration or publication"))
+    with pytest.raises(StageError) as caught:
+        application.execute(request, root, output, environment=dict.fromkeys(SECRETS, build.DISABLED_SEED))
+    assert calls == ["config"] and len(session.calls) == 1
+    path = tmp_path / "receipt.json"
+    write_result(path, request, status="unknown", checks={}, error_code=safe_error_code(caught.value),
+                 diagnostics=result_diagnostics(caught.value))
+    receipt = json.loads(path.read_bytes())
+    assert receipt["status"] == "unknown" and receipt["checks"] == []
+    assert receipt["errorCode"] == "EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN"
+    assert receipt["diagnostics"] == {"failedStep": "generation-config", "providerCode": "SUBSCRIPTION_FETCH"}
+    assert PRIVATE not in path.read_text(encoding="utf-8")

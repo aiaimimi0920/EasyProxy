@@ -13,7 +13,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_public as verification
-from aggregator_publish import ARTIFACTS
+from aggregator_publish import ARTIFACTS, PublicArtifacts, cache_is_hidden
 from artifact_store import ArtifactError
 from suite_config import parse_configuration
 from test_aggregator_publish import BODIES, URI
@@ -44,6 +44,7 @@ def wire(monkeypatch):
         def do_GET(self):
             record["requests"].append((self.command, self.path))
             status = 200
+            private = self.path.endswith("/internal/crawledsubs.json")
             if self.path == "/.well-known/easyproxy-release.json":
                 value = {**release, "sourceSha": "f" * 40} if record["mode"] == "old-release" else release
                 body = json.dumps(value).encode()
@@ -55,6 +56,14 @@ def wire(monkeypatch):
                     body += b" "
                 if record["mode"] == "changed-immutable-manifest" and self.path.endswith("/manifest.json"):
                     body += b" "
+            elif private:
+                scope = "immutable" if "/releases/" in self.path else "stable"
+                if record["mode"] == "exposed-" + scope:
+                    body = b"private-source-fixture"
+                elif record["mode"] == "false-denial":
+                    body, status = b"wrong-404", 404
+                else:
+                    body, status = b"Not found", 404
             elif self.path.startswith("/aggregator/"):
                 key = self.path.removeprefix("/aggregator/")
                 immutable = key.startswith("releases/")
@@ -80,6 +89,10 @@ def wire(monkeypatch):
                 body = b"private-provider-diagnostic"
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
+            if private:
+                self.send_header("Cache-Control", "public, max-age=60" if record["mode"] == "cacheable-denial" else "no-store")
+                if record["mode"] == "etagged-denial":
+                    self.send_header("ETag", '"fixture"')
             if record["mode"] == "redirect":
                 self.send_header("Location", "https://forbidden.invalid/redirect")
             if record["mode"] == "cookie":
@@ -108,6 +121,12 @@ def wire(monkeypatch):
         return original(adapter, request, **kwargs)
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    iter_content = requests.Response.iter_content
+    def public_chunks(response, size):
+        if response.url.endswith("/internal/crawledsubs.json"):
+            assert response.status_code == 404 and size <= len(b"Not found") + 1, "private response body was consumed"
+        return iter_content(response, size)
+    monkeypatch.setattr(requests.Response, "iter_content", public_chunks)
     monkeypatch.setattr(verification, "inspect_checkout", lambda *_: [{"path": "upstreams/aggregator", "sourceSha": "e" * 40}])
     monkeypatch.setenv("HTTPS_PROXY", "http://must-not-use.invalid:1")
     monkeypatch.setenv("EASYPROXY_CLOUDFLARE_API_TOKEN", "must-not-be-used")
@@ -122,23 +141,69 @@ def verify(wire, tmp_path):
     return verification.verify_public(wire["config"], OLD, tmp_path)
 
 
-def test_independent_verification_reads_all_stable_and_immutable_bytes_without_credentials(wire, tmp_path):
+def test_only_the_expected_access_denial_hides_the_private_cache():
+    host = "easyproxy-edge.yamiyu.com"
+    path = "/aggregator/internal/crawledsubs.json"
+    url = "https://" + host + path
+    response = requests.Response()
+    response.status_code = 302
+    location = f"https://aiaimimi.cloudflareaccess.com/cdn-cgi/access/login/{host}?kid=test&meta=test&redirect_url={path}"
+    page = (b"<html>\r\n<head><title>302 Found</title></head>\r\n<body>\r\n<center><h1>302 Found</h1></center>\r\n"
+            b"<hr><center>cloudflare</center>\r\n</body>\r\n</html>\r\n")
+    response._content_consumed = True
+    response._content = page
+    response.headers.update({"Location": location, "Cache-Control": "private,no-store", "Set-Cookie": "fixture=1"})
+    assert cache_is_hidden(response, url)
+    for bad in (location.replace("aiaimimi.", "other."), location + "x", location.replace(host, "foreign.invalid")):
+        response.headers["Location"] = bad
+        assert not cache_is_hidden(response, url)
+    response.headers["Location"] = location
+    assert not cache_is_hidden(response, url.replace(path, "/aggregator/subs/effective.json"))
+    response._content = page + b"unexpected"
+    assert not cache_is_hidden(response, url)
+    response._content = page
+    response.headers["ETag"] = '"fixture"'
+    assert not cache_is_hidden(response, url)
+
+
+def test_independent_verification_reads_public_bytes_and_rejects_private_cache_without_credentials(wire, tmp_path):
     result = verify(wire, tmp_path)
     assert result["checks"] == {"release-versions-verified": True, "published-subscriptions-verified": True,
                                 "pages-frontend-verified": True}
     assert result["counts"] == {"nodes": 1, "sources": 1} and wire["stableReads"] == 2
     assert len(wire["requests"]) == 21 and all(method == "GET" for method, _ in wire["requests"])
+    for row in wire["manifest"]["artifacts"]:
+        for field in ("stable_key", "release_key"):
+            assert ("GET", "/aggregator/" + row[field]) in wire["requests"]
     assert not any("/api/login" in path or "_sba" in path for _, path in wire["requests"])
 
 
 @pytest.mark.parametrize("mode", ["old-release", "changed-stable", "changed-immutable-manifest", "artifact-drift",
-    "immutable-drift", "foreign-script", "html-as-javascript", "server-error", "redirect", "cookie"])
+    "immutable-drift", "foreign-script", "html-as-javascript", "server-error", "redirect", "cookie",
+    "exposed-stable", "exposed-immutable", "cacheable-denial", "etagged-denial", "false-denial"])
 def test_versions_alone_do_not_mask_real_content_or_authentication_failure(wire, tmp_path, mode):
     wire["mode"] = mode
     with pytest.raises(verification.VerificationError) as failure:
         verify(wire, tmp_path)
     assert "private-provider-diagnostic" not in str(failure.value)
     assert all(method == "GET" for method, _ in wire["requests"])
+
+
+def test_publisher_requires_non_cacheable_denial_for_all_private_aliases_without_reading_bodies(wire):
+    public = PublicArtifacts(wire["config"].worker_origin + "/aggregator")
+    try:
+        for prefix in ("", "candidate/", "candidate/run/", "releases/run/", "last-known-good/", "last-known-good/releases/run/"):
+            key = prefix + "internal/crawledsubs.json"
+            wire["mode"] = "normal"
+            public.verify(key, BODIES["internal/crawledsubs.json"])
+            wire["mode"] = "exposed-" + ("immutable" if "releases/" in prefix else "stable")
+            with pytest.raises(ArtifactError, match="SOURCE_CACHE_NOT_HIDDEN"):
+                public.verify(key, BODIES["internal/crawledsubs.json"])
+        wire["mode"] = "artifact-drift"
+        with pytest.raises(ArtifactError, match="PUBLIC_MISMATCH"):
+            public.verify("subs/effective.txt", wire["bodies"]["subs/effective.txt"])
+    finally:
+        public.close()
 
 
 @pytest.mark.parametrize("mutation", [lambda m: m.update(schema_version=True), lambda m: m.update(run_id="../../outside"),

@@ -2,8 +2,10 @@ package gatewayroute
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -111,6 +113,30 @@ func TestRouteFallsBackDirectWhenProxyUnavailable(t *testing.T) {
 	stats := route.Snapshot()
 	if direct.dials.Load() != 1 || stats.NoNodeFallback != 1 || stats.Direct != 1 {
 		t.Fatalf("unexpected direct fallback state: dials=%d stats=%+v", direct.dials.Load(), stats)
+	}
+}
+
+func TestGatewayDialErrorIdentifiesFinalPathWithoutChangingRouting(t *testing.T) {
+	for _, tc := range []struct {
+		policy, fallback, path string
+		directDials, poolDials int32
+	}{
+		{"DIRECT", "DIRECT", "gateway direct: ", 1, 0},
+		{"PROXY", "DIRECT", "gateway direct fallback: ", 1, 1},
+		{"PROXY", "PROXY", "gateway proxy: ", 0, 1},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			direct := &recordingOutbound{dialErr: context.DeadlineExceeded}
+			proxy := &recordingOutbound{dialErr: context.DeadlineExceeded}
+			r := newTestRoute(nil, tc.policy, tc.fallback, direct, proxy)
+			conn, err := r.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:1234"))
+			if conn != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), tc.path) {
+				t.Fatalf("conn=%v err=%v, want underlying timeout on %q", conn, err, tc.path)
+			}
+			if direct.dials.Load() != tc.directDials || proxy.dials.Load() != tc.poolDials || r.Snapshot().Direct != 0 {
+				t.Fatalf("dials=%d/%d stats=%+v", direct.dials.Load(), proxy.dials.Load(), r.Snapshot())
+			}
+		})
 	}
 }
 

@@ -560,6 +560,11 @@ Global runtime manifest 或 `subs/effective.txt` / `subs/effective.json`，不�
 不以空源伪装成功、不发布半批新池。生成在获取发布 writer 之前完成，因此这类失败保留
 上一成功发布的池，不占用新的持久 writer。已进入发布阶段的 UNKNOWN 继续遵循原有停写规则。
 
+SpringBok 应用回执中的 `EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN` 表示生成配置失败。支持细分的版本
+会在 `diagnostics.providerCode` 标明已知原因，例如 `SECRETS`（种子输入）、`BUILD_CONFIG`（配置物化）、
+`SOURCE_CACHE`（旧来源缓存）或 `SUBSCRIPTION_FETCH`（登记源下载失败）。不会回传来源标识、地址或响应正文。
+旧回执或无法安全分类的错误没有子码，不能据此推断是哪个来源，也不应重跑原任务。
+
 ### 周期
 
 现有 GitHub Actions `sba-aggregator-refresh.yml` 每六小时运行一次（UTC `25 */6 * * *`；
@@ -664,10 +669,13 @@ preview 不访问真实机场、不执行生产额度过滤；认证和隔离规
 
 <a id="writer-idle-update-repair"></a>
 
-## WRITER_UNKNOWN 升级恢复
+## 未占锁 UNKNOWN 升级恢复
 
-`v1.0.26` 使用正常 `update` 升级，继承原实例数据、资源和秘密（亦支持 SpringBok 显式启用 `rotateApplicationSecrets` 同实例秘密轮换）；不再声明绑定旧版本的一次性修复动作。
-`v1.0.23` 的声明保留在测试历史夹具中，不能将其恢复许可扩展到新版本。发布声明及本地检查不代表生产升级完成，须以 SpringBok 的认证回执和实际版本核对为准。
+`v1.0.31` 声明单一 SpringBok 修复动作 `continue-generation-config-idle-update`，用于承接任务
+`dc-66400fd2f33c46db86d1cd37c3ea21ee` 在取得持久 writer 之前停止的准确
+`EASYPROXY_SBA_WRITER_UNKNOWN` 回执（只读核验仅调用公开执行元数据与本仓刷新队列，不请求跨仓 artifact 下载）。平台请求的 previous 为 `1.0.30`，
+实际云端 active、Edge/Pages 公开版本及稳定产物仍须核实为 `1.0.28` 且 writer 空闲；随后执行完整正常
+`update`（备份、数据保留校验、迁移、发布、真实消费审计与同步）。`v1.0.23` 的历史恢复记录保留在测试夹具中，不能复用于其他版本。发布声明及本地检查不代表生产升级完成，须以 SpringBok 的认证回执和实际版本核对为准。
 
 `v1.0.23` 声明单一 SpringBok 修复动作 `continue-writer-idle-update`，用于恢复任务
 `dc-11293c42b5134efabfefb45113f1691b` 的准确 `EASYPROXY_SBA_WRITER_UNKNOWN` 回执。

@@ -8,12 +8,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 import yaml
 
-from artifact_store import ArtifactError, ArtifactStore, MAX_BYTES, Object, require
+from artifact_store import ArtifactError, ArtifactStore, MAX_BYTES, SOURCE_CACHE, is_source_cache, require
 from cloudflare_http import decode_object, secure_session
 from coordination import Coordinator, Permit, SHA, _encode
 from origins import approved_origin, inventory_origin
@@ -24,7 +24,7 @@ ARTIFACTS = {
     "public-clash": "subs/clash.yaml", "public-singbox": "subs/singbox.json",
     "public-mixed": "subs/mixed.txt", "public-v2ray": "subs/v2ray.txt",
     "public-effective": "subs/effective.txt", "public-effective-json": "subs/effective.json",
-    "crawledsubs": "internal/crawledsubs.json",
+    "crawledsubs": SOURCE_CACHE,
 }
 RAW = {key for name, key in ARTIFACTS.items() if name not in ("public-effective", "public-effective-json")}
 RUN = re.compile(r"[a-f0-9]{32}\Z")
@@ -41,6 +41,47 @@ ClashSafeLoader.add_constructor("str", yaml.SafeLoader.construct_yaml_str)
 class Candidate:
     operation_id: str
     artifacts: dict[str, bytes]
+
+
+def cache_is_hidden(response: requests.Response, requested_url: str) -> bool:
+    if response.status_code == 302:
+        # 只接受此实例两个入口上已验明的 Access 拒绝，不跟随登录地址。
+        try:
+            src = urlsplit(requested_url)
+            login = urlsplit(response.headers.get("Location", ""))
+            params = parse_qs(login.query, strict_parsing=True, max_num_fields=3)
+        except ValueError:
+            return False
+        directives = {part.strip().lower() for part in response.headers.get("Cache-Control", "").split(",")}
+        if not (src.scheme == "https" and src.netloc in {
+                "easyproxy-edge.yamiyu.com", "ep-easyproxy-main-edge.vmjcv666.workers.dev"}
+                and src.path.startswith("/aggregator/") and is_source_cache(src.path)
+                and not (src.query or src.fragment or login.fragment)
+                and login.scheme == "https" and login.netloc == "aiaimimi.cloudflareaccess.com"
+                and login.path == "/cdn-cgi/access/login/" + src.netloc
+                and set(params) == {"kid", "meta", "redirect_url"} and params["redirect_url"] == [src.path]
+                and {"private", "no-store"} <= directives and "ETag" not in response.headers):
+            return False
+        # 两域实测相同的 143 字节静态拒绝页；不能只看重定向头就判定正文无泄漏。
+        page = bytearray()
+        for chunk in response.iter_content(144):
+            page.extend(chunk)
+            if len(page) > 143:
+                return False
+        return hashlib.sha256(page).hexdigest() == "12755429beb15d5eb57eafa45b8dba326343dd099bf0552038694c3856e8860e"
+    if (response.status_code != 404 or response.headers.get("Cache-Control", "").strip().lower() != "no-store"
+            or "ETag" in response.headers or "Set-Cookie" in response.headers):
+        return False
+    expected = b"Not found"
+    length = response.headers.get("Content-Length")
+    if length is not None and not response.headers.get("Content-Encoding") and length != str(len(expected)):
+        return False
+    message = bytearray()
+    for chunk in response.iter_content(len(expected) + 1):
+        message.extend(chunk)
+        if not expected.startswith(message):
+            return False
+    return message == expected
 
 
 class PublicArtifacts:
@@ -64,6 +105,10 @@ class PublicArtifacts:
         try:
             with self.session.get(self.origin + "/" + key, timeout=(10, 60), allow_redirects=False,
                                   stream=True, headers={"Cache-Control": "no-cache"}) as response:
+                if is_source_cache(key):
+                    # 私有正文由 ArtifactStore 核验；即使边缘误返回 200 也不读响应体。
+                    require(cache_is_hidden(response, self.origin + "/" + key), "SOURCE_CACHE_NOT_HIDDEN")
+                    return
                 require(response.status_code == 200, "PUBLIC_UNKNOWN")
                 actual = bytearray()
                 for chunk in response.iter_content(65536):
@@ -72,6 +117,8 @@ class PublicArtifacts:
                 require(bytes(actual) == body, "PUBLIC_MISMATCH")
         except (requests.RequestException, OSError):
             raise ArtifactError("EASYPROXY_SBA_ARTIFACT_PUBLIC_UNKNOWN") from None
+        finally:
+            self.session.cookies.clear()
 
     def close(self) -> None:
         self.session.close()
@@ -97,6 +144,17 @@ def _validate(bodies: dict[str, bytes], expected: set[str]) -> None:
                                                for line in decoded.splitlines() if line), "FORMAT")
     except (ValueError, UnicodeError, RecursionError, yaml.YAMLError):
         raise ArtifactError("EASYPROXY_SBA_ARTIFACT_FORMAT") from None
+
+
+def _source_count(body: bytes) -> int:
+    if body.lstrip().startswith(b"{"):
+        return len(decode_object(body, require))
+    try:
+        rows = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeError, RecursionError):
+        raise ArtifactError("EASYPROXY_SBA_ARTIFACT_COUNTS") from None
+    require(type(rows) is list, "COUNTS")
+    return len(rows)
 
 
 def _owned(owner: Coordinator, permit: Permit, store: ArtifactStore) -> dict:
@@ -147,7 +205,13 @@ def _previous(store: ArtifactStore, public: PublicArtifacts, active: dict | None
         require(immutable is not None and stable is not None and immutable.body == stable.body
                 and row.get("sha256") == hashlib.sha256(stable.body).hexdigest()
                 and type(row.get("size")) is int and row["size"] == len(stable.body), "STABLE_DRIFT")
-        public.verify(key, stable.body)
+        if key == SOURCE_CACHE:
+            # 旧基线可能来自尚未封住缓存的 Worker；此处只核受权 R2，不从旧入口取私有输入。
+            counts = manifest.get("counts")
+            require(type(counts) is dict and type(counts.get("sources")) is int and counts["sources"] > 0
+                    and counts["sources"] == _source_count(stable.body), "COUNTS")
+        else:
+            public.verify(key, stable.body)
         prior[key] = stable
     released = store.get(f"releases/{manifest['run_id']}/manifest.json")
     require(released is not None and released.body == stored.body, "STABLE_MANIFEST")
@@ -193,12 +257,12 @@ def promote_candidate(owner: Coordinator, permit: Permit, store: ArtifactStore, 
     uris, aggregator_sha = validated_audit(owner, permit, candidate, audit, root, public)
     bodies = dict(candidate.artifacts)
     require(type(min_nodes) is int and min_nodes > 0 and type(min_sources) is int and min_sources > 0, "COUNTS")
-    sources = json.loads(bodies["internal/crawledsubs.json"])
-    require(type(sources) in (list, dict) and len(sources) >= min_sources and len(uris) >= min_nodes, "COUNTS")
+    sources = _source_count(bodies[SOURCE_CACHE])
+    require(sources >= min_sources and len(uris) >= min_nodes, "COUNTS")
     previous, manifest, prior = _previous(store, public, state["active"])
     counts = manifest.get("counts", {"nodes": 0, "sources": 0})
     require(type(counts) is dict and all(type(counts.get(key)) is int and counts[key] >= 0 for key in ("nodes", "sources")), "COUNTS")
-    require(len(uris) >= counts["nodes"] * .40 and len(sources) >= counts["sources"] * .20, "COUNT_DROP")
+    require(len(uris) >= counts["nodes"] * .40 and sources >= counts["sources"] * .20, "COUNT_DROP")
     for key, body in bodies.items():
         actual = store.get(f"candidate/{permit.operation_id}/{key}")
         require(actual is not None and actual.body == body, "CANDIDATE_DRIFT")
@@ -209,7 +273,7 @@ def promote_candidate(owner: Coordinator, permit: Permit, store: ArtifactStore, 
     result = {"schema_version": 1, "run_id": permit.operation_id,
               "generated_at": datetime.now(timezone.utc).isoformat(), "root_commit": release["sourceSha"],
               "application_version": release["applicationVersion"], "aggregator_commit": aggregator_sha,
-              "previous_run_id": manifest.get("run_id", ""), "counts": {"nodes": len(uris), "sources": len(sources)},
+              "previous_run_id": manifest.get("run_id", ""), "counts": {"nodes": len(uris), "sources": sources},
               "artifacts": [{"name": name, "stable_key": key, "release_key": f"releases/{permit.operation_id}/{key}",
                              "sha256": hashlib.sha256(bodies[key]).hexdigest(), "size": len(bodies[key])}
                             for name, key in ARTIFACTS.items()]}

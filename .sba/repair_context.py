@@ -185,3 +185,16 @@ AUDIT_TIMEOUT_CONTEXT = {
     "resultDigest": "2a2c4b5ee5eff7557589892b6b1ba3d566abd5008f97b9f56157182534975f75",
     "errorCode": "EASYPROXY_SBA_AUDIT_UNKNOWN",
 }
+
+# 仅恢复本次在取得 writer 前停止的未占锁升级链；现场仍为 1.0.28。
+GENERATION_CONFIG_IDLE_REPAIR_ID = "continue-generation-config-idle-update"
+GENERATION_CONFIG_IDLE_PARENT_RELEASE = {"sourceSha": "e49cb3fd5cfc4dc8f573e3493563b18b31dbff12", "applicationVersion": "1.0.30"}
+GENERATION_CONFIG_IDLE_ACTIVE_RELEASE = {"sourceSha": "07e839c35c3e4eb0c01e03fac07654ecb0f5c724", "applicationVersion": "1.0.28"}
+GENERATION_CONFIG_IDLE_CONTEXT = {
+    "repairId": GENERATION_CONFIG_IDLE_REPAIR_ID,
+    "parentTaskId": "dc-66400fd2f33c46db86d1cd37c3ea21ee",
+    "parentRunId": 47076921895,
+    "requestDigest": "a3a81ac4a3e84c15642d9f8adc1938a7e0fd071ad106c1e387248a591c63cb31",
+    "resultDigest": "3603bf9e689176db70606397f01e5b3704678ea52bfc17713d555db99c50fefb",
+    "errorCode": "EASYPROXY_SBA_WRITER_UNKNOWN",
+}

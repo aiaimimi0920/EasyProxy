@@ -1,0 +1,128 @@
+name: SBA Guest Pool Refresh
+
+'on':
+  schedule:
+    - cron: '55 1,4,7,10,13,16,19,22 * * *'
+  workflow_dispatch:
+    inputs:
+      std_target:
+        description: Verified guest HTTPS nodes target (FORCE_ENABLE_WG=false)
+        required: false
+        default: '25'
+        type: string
+      wg_target:
+        description: Verified guest WireGuard nodes target (FORCE_ENABLE_WG=true)
+        required: false
+        default: '25'
+        type: string
+      country_codes:
+        description: Optional comma-separated country codes (empty = all locations)
+        required: false
+        default: ''
+        type: string
+      allow_partial:
+        description: Sync verified nodes even if 25+25 was not fully reached
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  refresh-guest:
+    if: ${{ vars.EASYPROXY_SBA_REFRESH_REGISTRY != '' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        environment: ${{ fromJSON(vars.EASYPROXY_SBA_REFRESH_REGISTRY || '{"environments":[]}').environments }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: easyproxy-sba-refresh-${{ matrix.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: service/base/go.mod
+          cache-dependency-path: service/base/go.sum
+
+      - name: Install collector and audit dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install curl_cffi requests boto3 PyYAML
+
+      - name: Build WireGuard-capable EasyProxy audit image
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir="${RUNNER_TEMP}/easyproxy-guest-audit-image"
+          mkdir -p "${build_dir}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go -C service/base build -trimpath -buildvcs=false \
+            -tags "with_utls with_quic with_grpc with_wireguard with_gvisor" \
+            -o "${build_dir}/easy-proxy" ./cmd/easy_proxies
+          chmod 0700 "${build_dir}/easy-proxy"
+          cat > "${build_dir}/Dockerfile" <<'EOF'
+          FROM --platform=linux/amd64 docker.io/library/python@sha256:57d96f71de145a98e7ceca18ee4ade77bba4103a33a72dfaea026b23625c6bf0
+          COPY easy-proxy /usr/local/bin/easy-proxy
+          ENTRYPOINT ["/usr/local/bin/easy-proxy"]
+          CMD ["--config", "/var/lib/easyproxy/config/config.yaml"]
+          EOF
+          docker pull --platform linux/amd64 docker.io/library/python@sha256:57d96f71de145a98e7ceca18ee4ade77bba4103a33a72dfaea026b23625c6bf0
+          docker build --network none --platform linux/amd64 \
+            -t "easyproxy/guest-audit:${GITHUB_RUN_ID}" \
+            -f "${build_dir}/Dockerfile" "${build_dir}"
+
+      - name: Harvest, container-audit, and sync 25+25 guest nodes to MiSub
+        shell: bash
+        env:
+          EASYPROXY_SBA_ENVIRONMENT: ${{ matrix.environment }}
+          EASYPROXY_SBA_OWNER: ${{ vars.EASYPROXY_SBA_OWNER }}
+          EASYPROXY_SBA_CONFIG: ${{ vars.EASYPROXY_SBA_CONFIG }}
+          EASYPROXY_R2_ACCESS_KEY_ID: ${{ secrets.EASYPROXY_R2_ACCESS_KEY_ID }}
+          EASYPROXY_R2_SECRET_ACCESS_KEY: ${{ secrets.EASYPROXY_R2_SECRET_ACCESS_KEY }}
+          EASYPROXY_MISUB_ADMIN_PASSWORD: ${{ secrets.EASYPROXY_MISUB_ADMIN_PASSWORD }}
+          EASYPROXY_MANIFEST_TOKEN: ${{ secrets.EASYPROXY_MANIFEST_TOKEN }}
+          GUEST_STD_TARGET: ${{ inputs.std_target || '25' }}
+          GUEST_WG_TARGET: ${{ inputs.wg_target || '25' }}
+          GUEST_COUNTRY_CODES: ${{ inputs.country_codes || '' }}
+          GUEST_ALLOW_PARTIAL: ${{ inputs.allow_partial || false }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [[ -n "${GUEST_COUNTRY_CODES}" ]]; then
+            extra_args+=(--country-codes "${GUEST_COUNTRY_CODES}")
+          fi
+          if [[ "${GUEST_ALLOW_PARTIAL}" == "true" ]]; then
+            extra_args+=(--allow-partial)
+          fi
+          python -B -s scripts/refresh_misub_guest_pool.py \
+            --std-target "${GUEST_STD_TARGET}" \
+            --wg-target "${GUEST_WG_TARGET}" \
+            --image "easyproxy/guest-audit:${GITHUB_RUN_ID}" \
+            "${extra_args[@]}"
+
+      - name: Clean up temporary audit image
+        if: always()
+        shell: bash
+        run: docker image rm -f "easyproxy/guest-audit:${GITHUB_RUN_ID}" >/dev/null 2>&1 || true

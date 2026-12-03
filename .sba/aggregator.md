@@ -7,10 +7,10 @@
    管理凭据、代理或 Python 注入变量。仅 materializer 单独取得批准的种子凭据，日志私有。
    显式空 `.env`、关闭 update/remark、拒绝注册域名和 scripts/repositories/pages 插件。
    保留批准的公开采集频道，不以永久关闭采集来冒充迁移功能等价。
-2. 原 upstream `PushToLocal` 生成 Clash/sing-box/mixed 与公开 crawledsubs；V2Ray 调用根仓
+2. 原 upstream `PushToLocal` 生成 Clash/sing-box/mixed 与私有来源缓存 crawledsubs；V2Ray 调用根仓
    已有纯转换，不进入其 R2 main。原始 crawledproxies 不发布，不修改任何独立 upstream。
 3. `publish_candidate` 取得共同许可与持久单次阶段标记后，create-only 上传准确 operation
-   的候选；每个对象完整 S3 回读，并与同一 ECH 公开出口正文核对。
+   的候选；每个对象完整 S3 回读。公开产物另核 ECH 出口正文，私有缓存只确认该出口拒绝读取。
 4. `aggregator_audit.py` 调用批准根的真实 EasyProxy 消费审计，将 operation、全部候选
    SHA-256、准确 gitlink、固定 image ID/source/platform 和审计正文绑定。promotion 要求
    同一候选 Clash URL、成功消费探针、已确认容器清理，以及 operation/digest/gitlink
@@ -32,6 +32,11 @@ manifest 仍旧，必须报告 UNKNOWN 并保留 writer，后续不得重放或�
 候选和历史证据，不改变 active、stable 或 MiSub，不将失败报告为成功。审计终止/清理未知、
 已尝试 promotion、归属漂移或终止记录/CAS 未知仍保留阻断；不新增跨任务抢锁或自动重放。
 只读消费者应以 manifest 指向的 immutable release 及其摘要为一致性依据。
+
+调度日志中的 `EASYPROXY_SBA_AUDIT_<分类>_UNKNOWN` 只定位失败环节，例如 `CANDIDATE_READBACK`
+指候选回读，`PROCESS_EXIT` 指子进程非零退出，`PROCESS_TIMEOUT` 指等待超时；`TERMINATION` 或
+`CLEANUP` 表示不能确认终止或清理。旧版或无法安全分类的错误仍为 `EASYPROXY_SBA_AUDIT_UNKNOWN`。
+错误码不是当前 writer 的状态，也不授权重试；仍须核对协调记录。不会公开审计日志、订阅 URL 或响应正文。
 
 ## MiSub 受限管理同步
 
