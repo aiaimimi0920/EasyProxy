@@ -33,6 +33,11 @@ AUDIT_ARTIFACT_REASONS = {
     "AUDIT_CLEANUP": "CLEANUP", "AUDIT_RESULT": "RESULT", "RESPONSE_UNKNOWN": "RESULT",
     "AUDIT_IMAGE": "IMAGE", "AUDIT_EVIDENCE_UNKNOWN": "EVIDENCE",
 }
+# 配置失败保留原主码；只把本地准确类型的已知错误投影到结构化回执。
+GENERATION_CONFIG_CODES = {"EASYPROXY_SBA_ARTIFACT_" + code: code for code in (
+    "SECRETS", "BUILD_CONFIG", "CONFIG", "OUTPUT", "SOURCE_CACHE", "INPUT", "FORMAT", "EMPTY",
+    "SUBSCRIPTION_URL", "SUBSCRIPTION_FETCH", "SUBSCRIPTION_EMPTY", "SUBSCRIPTION_SIZE", "SUBSCRIPTION_OUTPUT",
+)}
 STAGE_REASONS = {**dict.fromkeys(PAGES_STAGES, RESPONSE_REASONS), "PROMOTION": PROMOTION_REASONS,
                  "AUDIT": frozenset(AUDIT_ARTIFACT_REASONS.values())}
 
@@ -87,8 +92,12 @@ def phase(stage: str):
     except StageError:
         raise
     except Exception as error:
-        reason = None
-        if stage == "AUDIT":
+        reason = provider_code = None
+        if stage == "GENERATION_CONFIG":
+            from artifact_store import ArtifactError
+            if type(error) is ArtifactError and len(error.args) == 1 and type(error.args[0]) is str:
+                provider_code = GENERATION_CONFIG_CODES.get(error.args[0])
+        elif stage == "AUDIT":
             from artifact_store import ArtifactError
             from audit_image import AuditImageError
             from audit_runner import AuditStoppedError
@@ -106,7 +115,7 @@ def phase(stage: str):
             elif type(error) is CoordinationError:
                 reason = next((item for item in PROMOTION_REASONS if item.startswith("COORDINATION_")
                     and error.args == ("EASYPROXY_SBA_" + item,)), None)
-        raise StageError(stage, reason) from None
+        raise StageError(stage, reason, provider_code=provider_code) from None
 
 
 @contextmanager

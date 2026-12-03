@@ -560,6 +560,11 @@ Global runtime manifest 或 `subs/effective.txt` / `subs/effective.json`，不�
 不以空源伪装成功、不发布半批新池。生成在获取发布 writer 之前完成，因此这类失败保留
 上一成功发布的池，不占用新的持久 writer。已进入发布阶段的 UNKNOWN 继续遵循原有停写规则。
 
+SpringBok 应用回执中的 `EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN` 表示生成配置失败。支持细分的版本
+会在 `diagnostics.providerCode` 标明已知原因，例如 `SECRETS`（种子输入）、`BUILD_CONFIG`（配置物化）、
+`SOURCE_CACHE`（旧来源缓存）或 `SUBSCRIPTION_FETCH`（登记源下载失败）。不会回传来源标识、地址或响应正文。
+旧回执或无法安全分类的错误没有子码，不能据此推断是哪个来源，也不应重跑原任务。
+
 ### 周期
 
 现有 GitHub Actions `sba-aggregator-refresh.yml` 每六小时运行一次（UTC `25 */6 * * *`；
