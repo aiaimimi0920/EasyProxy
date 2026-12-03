@@ -21,7 +21,7 @@ def require(value):
 def assert_generation_config_idle(request, credentials):
     require(type(request) is ApplicationRequest and request.action == "repair"
             and request.context == CONTEXT and request.previous == PARENT
-            and request.application_version == "1.0.30" and configuration_matches(request.config))
+            and request.application_version == "1.0.31" and configuration_matches(request.config))
     verify_parent_receipt(credentials["EASYPROXY_GITHUB_TOKEN"])
     config = request.config
     expected_public = {"schemaVersion": 1, "applicationId": "easyproxy-cloud", **ACTIVE}

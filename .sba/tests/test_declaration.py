@@ -46,12 +46,12 @@ def test_historical_release_advertised_only_exact_audit_timeout_update_recovery(
 def test_current_release_advertises_only_exact_generation_config_idle_update_recovery():
     from repair_context import GENERATION_CONFIG_IDLE_CONTEXT
     manifest = json.loads((Path(__file__).parents[1] / "manifest.json").read_bytes())
-    assert manifest["version"] == "1.0.30"
+    assert manifest["version"] == "1.0.31"
     assert manifest["entrypoint"] == "springbok.mjs"
     repair, = manifest["repairs"]
     assert repair["id"] == GENERATION_CONFIG_IDLE_CONTEXT["repairId"]
     assert repair["fromErrorCodes"] == [GENERATION_CONFIG_IDLE_CONTEXT["errorCode"]]
-    assert repair["fromActions"] == ["update"] and set(repair["secretNames"]) == SECRETS
+    assert repair["fromActions"] == ["repair"] and set(repair["secretNames"]) == SECRETS
 
 
 def test_declaration_templates_produce_the_exact_seven_resource_application_inventory():

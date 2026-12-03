@@ -1,14 +1,12 @@
-"""1.0.29 生成配置失败且未占锁时的受控升级恢复：父回执、现场完整性与正常升级路径。"""
+"""未占锁升级链的受控恢复：细粒度令牌父执行核验、1.0.28 现场完整性与正常升级路径。"""
 import copy
 from dataclasses import replace
 import hashlib
-import io
 import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
-import zipfile
 
 import pytest
 
@@ -29,41 +27,13 @@ from test_fresh_pristine_request import recovery_request
 
 
 def parse(value):
-    return parse_request(json.dumps(value).encode(), application_version="1.0.30")
-
-
-def envelope():
-    return {
-        "schemaVersion": 1,
-        "permitId": "fixture-permit",
-        "requestDigest": CONTEXT["requestDigest"],
-        "runId": CONTEXT["parentRunId"],
-        "runAttempt": 1,
-        "executorSha": parent.EXECUTOR_SHA,
-        "result": {
-            "schemaVersion": 3,
-            "taskId": CONTEXT["parentTaskId"],
-            "action": "update",
-            **PARENT,
-            "status": "unknown",
-            "checks": [],
-            "errorCode": CONTEXT["errorCode"],
-            "diagnostics": dict(parent.DIAGNOSTICS),
-        },
-    }
-
-
-def zipped(value):
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("receipt.json", json.dumps(value).encode())
-    return stream.getvalue()
+    return parse_request(json.dumps(value).encode(), application_version="1.0.31")
 
 
 @pytest.fixture
 def approved(monkeypatch):
     value = recovery_request()
-    value.update(applicationVersion="1.0.30", previous=dict(PARENT), context=dict(CONTEXT))
+    value.update(applicationVersion="1.0.31", previous=dict(PARENT), context=dict(CONTEXT))
     config = parse_configuration(value["configuration"], repository=value["repository"], environment=value["environment"])
     raw = {"environment": config.environment, "configuration": config.configuration()}
     monkeypatch.setattr(binding, "CONFIGURATION_SHA256", hashlib.sha256(json.dumps(
@@ -81,7 +51,7 @@ def test_every_parent_field_is_bound(approved, field):
 @pytest.mark.parametrize("mutation", ["version", "previous", "same-task", "environment", "float-run", "boolean-run"])
 def test_wrong_target_or_instance_is_refused(approved, mutation):
     if mutation == "version":
-        approved["applicationVersion"] = "1.0.31"
+        approved["applicationVersion"] = "1.0.32"
     elif mutation == "previous":
         approved["previous"] = dict(ACTIVE)
     elif mutation == "same-task":
@@ -179,52 +149,44 @@ def test_read_only_preflight_fails_closed(approved, monkeypatch, fault):
     store.create_stage.assert_not_called()
 
 
-def test_parent_receipt_binds_exact_diagnostics_and_idle_refresh_queue(monkeypatch):
-    raw = zipped(envelope())
-    digest = hashlib.sha256(raw).hexdigest()
-    monkeypatch.setattr(parent, "ARTIFACT_SHA256", digest)
+def test_parent_verification_uses_only_public_run_job_and_repo_refresh_endpoints(monkeypatch):
     run_row = {"id": CONTEXT["parentRunId"], "run_attempt": 1, "status": "completed", "conclusion": "success",
                "head_sha": parent.EXECUTOR_SHA, "event": "workflow_dispatch", "path": ".github/workflows/sba-execute-linux.yml",
                "display_title": "sba:" + CONTEXT["parentTaskId"] + ":" + CONTEXT["requestDigest"]}
-    page = {"total_count": 1, "artifacts": [{"id": parent.ARTIFACT_ID, "expired": False, "digest": "sha256:" + digest,
-            "name": "sba-result-" + CONTEXT["parentTaskId"] + "-" + CONTEXT["requestDigest"]}]}
-    location = "https://fixture.blob.core.windows.net/path?sig=PRIVATE"
-    sessions = SimpleNamespace(count=0, closed=[])
+    job_row = {"id": parent.JOB_ID, "status": "completed", "conclusion": "success", "labels": ["ubuntu-24.04"],
+               "runner_group_name": "GitHub Actions", "completed_at": "2026-12-03T09:33:00Z"}
+    state = SimpleNamespace(urls=[], closed=0, mutate=None)
 
     class Response:
-        def __init__(self, body, status=200, headers=None):
-            self.body, self.status_code, self.headers = body, status, headers or {}
+        def __init__(self, body, status=200):
+            self.body, self.status_code = body, status
         def __enter__(self): return self
         def __exit__(self, *_): pass
         def iter_content(self, size):
             for i in range(0, len(self.body), size): yield self.body[i:i + size]
 
     class Session:
-        def __init__(self):
-            self.idx = sessions.count
-            sessions.count += 1
-        def close(self): sessions.closed.append(self.idx)
+        def close(self): state.closed += 1
         def get(self, url, **kwargs):
-            if self.idx == 2:
-                assert url == location and "headers" not in kwargs
-                return Response(raw)
-            if url == parent.BASE + "runs/" + str(CONTEXT["parentRunId"]):
-                return Response(json.dumps(run_row).encode())
+            assert "/artifacts" not in url
+            state.urls.append(url)
+            if url.endswith("/jobs?per_page=100"):
+                row = copy.deepcopy(job_row)
+                if state.mutate == "job":
+                    row["id"] = 1
+                return Response(json.dumps({"total_count": 1, "jobs": [row]}).encode())
             if url.startswith(parent.REFRESH_RUNS):
-                return Response(b'{"total_count":0,"workflow_runs":[]}')
-            if "/artifacts?" in url:
-                return Response(json.dumps(page).encode())
-            return Response(b"", 302, {"Location": location})
+                busy = 1 if state.mutate == "refresh" else 0
+                return Response(json.dumps({"total_count": busy, "workflow_runs": [{}] * busy}).encode())
+            row = copy.deepcopy(run_row)
+            if state.mutate == "run":
+                row["head_sha"] = "0" * 40
+            return Response(json.dumps(row).encode())
 
     monkeypatch.setattr(parent, "secure_session", Session)
     parent.verify_parent_receipt("fixture-token")
-    assert sessions.closed == [0, 1, 2]
-    mutated = copy.deepcopy(envelope())
-    mutated["result"]["diagnostics"]["failedStep"] = "other"
-    raw = zipped(mutated)
-    digest = hashlib.sha256(raw).hexdigest()
-    monkeypatch.setattr(parent, "ARTIFACT_SHA256", digest)
-    page["artifacts"][0]["digest"] = "sha256:" + digest
-    sessions.count = 0
-    with pytest.raises(parent.GenerationConfigIdleParentError):
-        parent.verify_parent_receipt("fixture-token")
+    assert len(state.urls) == 7 and state.closed == 1
+    for mutation in ("run", "job", "refresh"):
+        state.mutate = mutation
+        with pytest.raises(parent.GenerationConfigIdleParentError):
+            parent.verify_parent_receipt("fixture-token")

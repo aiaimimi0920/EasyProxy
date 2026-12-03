@@ -186,15 +186,15 @@ AUDIT_TIMEOUT_CONTEXT = {
     "errorCode": "EASYPROXY_SBA_AUDIT_UNKNOWN",
 }
 
-# 仅恢复本次在取得 writer 前因生成配置失败停止的 1.0.29 update；现场仍为 1.0.28。
+# 仅恢复本次在取得 writer 前停止的未占锁升级链；现场仍为 1.0.28。
 GENERATION_CONFIG_IDLE_REPAIR_ID = "continue-generation-config-idle-update"
-GENERATION_CONFIG_IDLE_PARENT_RELEASE = {"sourceSha": "713de2e6aaf02e77a950ac2506819fe27c84fdba", "applicationVersion": "1.0.29"}
+GENERATION_CONFIG_IDLE_PARENT_RELEASE = {"sourceSha": "e49cb3fd5cfc4dc8f573e3493563b18b31dbff12", "applicationVersion": "1.0.30"}
 GENERATION_CONFIG_IDLE_ACTIVE_RELEASE = {"sourceSha": "07e839c35c3e4eb0c01e03fac07654ecb0f5c724", "applicationVersion": "1.0.28"}
 GENERATION_CONFIG_IDLE_CONTEXT = {
     "repairId": GENERATION_CONFIG_IDLE_REPAIR_ID,
-    "parentTaskId": "dc-d81b0332e3874008bb3d9b80cb80d20d",
-    "parentRunId": 47043269727,
-    "requestDigest": "1e256acb77374cfbf492baa2399442ad74078ecd08081c5780a265986d3c1237",
-    "resultDigest": "9750c3192b94461a75f3c2839aeec6c43da367acdfe3cb2a28f9f5fbd25c0d3e",
-    "errorCode": "EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN",
+    "parentTaskId": "dc-66400fd2f33c46db86d1cd37c3ea21ee",
+    "parentRunId": 47076921895,
+    "requestDigest": "a3a81ac4a3e84c15642d9f8adc1938a7e0fd071ad106c1e387248a591c63cb31",
+    "resultDigest": "3603bf9e689176db70606397f01e5b3704678ea52bfc17713d555db99c50fefb",
+    "errorCode": "EASYPROXY_SBA_WRITER_UNKNOWN",
 }

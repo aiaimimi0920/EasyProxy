@@ -87,7 +87,7 @@ def repair_context(value, config):
     if context["repairId"] == GENERATION_CONFIG_IDLE_CONTEXT["repairId"]:
         require(type(context["parentRunId"]) is int and context == GENERATION_CONFIG_IDLE_CONTEXT
                 and value["previous"] == GENERATION_CONFIG_IDLE_PARENT_RELEASE and configuration_matches(config)
-                and value["applicationVersion"] == "1.0.30")
+                and value["applicationVersion"] == "1.0.31")
         return
     if context['repairId'] == AUDIT_TIMEOUT_CONTEXT['repairId']:
         require(type(context['parentRunId']) is int and context == AUDIT_TIMEOUT_CONTEXT
