@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 import yaml
@@ -43,7 +43,32 @@ class Candidate:
     artifacts: dict[str, bytes]
 
 
-def cache_is_hidden(response: requests.Response) -> bool:
+def cache_is_hidden(response: requests.Response, requested_url: str) -> bool:
+    if response.status_code == 302:
+        # 只接受此实例两个入口上已验明的 Access 拒绝，不跟随登录地址。
+        try:
+            src = urlsplit(requested_url)
+            login = urlsplit(response.headers.get("Location", ""))
+            params = parse_qs(login.query, strict_parsing=True, max_num_fields=3)
+        except ValueError:
+            return False
+        directives = {part.strip().lower() for part in response.headers.get("Cache-Control", "").split(",")}
+        if not (src.scheme == "https" and src.netloc in {
+                "easyproxy-edge.yamiyu.com", "ep-easyproxy-main-edge.vmjcv666.workers.dev"}
+                and src.path.startswith("/aggregator/") and is_source_cache(src.path)
+                and not (src.query or src.fragment or login.fragment)
+                and login.scheme == "https" and login.netloc == "aiaimimi.cloudflareaccess.com"
+                and login.path == "/cdn-cgi/access/login/" + src.netloc
+                and set(params) == {"kid", "meta", "redirect_url"} and params["redirect_url"] == [src.path]
+                and {"private", "no-store"} <= directives and "ETag" not in response.headers):
+            return False
+        # 两域实测相同的 143 字节静态拒绝页；不能只看重定向头就判定正文无泄漏。
+        page = bytearray()
+        for chunk in response.iter_content(144):
+            page.extend(chunk)
+            if len(page) > 143:
+                return False
+        return hashlib.sha256(page).hexdigest() == "12755429beb15d5eb57eafa45b8dba326343dd099bf0552038694c3856e8860e"
     if (response.status_code != 404 or response.headers.get("Cache-Control", "").strip().lower() != "no-store"
             or "ETag" in response.headers or "Set-Cookie" in response.headers):
         return False
@@ -82,7 +107,7 @@ class PublicArtifacts:
                                   stream=True, headers={"Cache-Control": "no-cache"}) as response:
                 if is_source_cache(key):
                     # 私有正文由 ArtifactStore 核验；即使边缘误返回 200 也不读响应体。
-                    require(cache_is_hidden(response), "SOURCE_CACHE_NOT_HIDDEN")
+                    require(cache_is_hidden(response, self.origin + "/" + key), "SOURCE_CACHE_NOT_HIDDEN")
                     return
                 require(response.status_code == 200, "PUBLIC_UNKNOWN")
                 actual = bytearray()

@@ -34,7 +34,7 @@ class PublicReader:
         self.session.close()
 
     @contextmanager
-    def _response(self, origin: str, path: str):
+    def _response(self, origin: str, path: str, *, hidden=False):
         require(origin in (self.config.pages_origin, self.config.worker_origin)
                 and path.startswith("/") and not path.startswith("//")
                 and not any(char in path for char in ("?", "#", "\\", "\r", "\n"))
@@ -43,7 +43,7 @@ class PublicReader:
             with self.session.get(origin + path, headers={"Cache-Control": "no-cache"},
                     allow_redirects=False, timeout=(10, 45), stream=True) as response:
                 # A public response must never cause authentication to be retained.
-                require("Set-Cookie" not in response.headers, "AUTH_SIDE_EFFECT")
+                require("Set-Cookie" not in response.headers or hidden and response.status_code == 302, "AUTH_SIDE_EFFECT")
                 yield response
         except (requests.RequestException, OSError):
             raise VerificationError("EASYPROXY_SBA_VERIFY_READ_UNKNOWN") from None
@@ -61,8 +61,8 @@ class PublicReader:
             return bytes(body)
 
     def verify_hidden(self, origin: str, path: str) -> None:
-        with self._response(origin, path) as response:
-            require(cache_is_hidden(response), "SOURCE_CACHE_NOT_HIDDEN")
+        with self._response(origin, path, hidden=True) as response:
+            require(cache_is_hidden(response, origin + path), "SOURCE_CACHE_NOT_HIDDEN")
 
 
 def _manifest(raw: bytes, release: dict, aggregator_sha: str) -> dict:

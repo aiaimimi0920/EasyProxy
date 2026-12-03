@@ -13,7 +13,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_public as verification
-from aggregator_publish import ARTIFACTS, PublicArtifacts
+from aggregator_publish import ARTIFACTS, PublicArtifacts, cache_is_hidden
 from artifact_store import ArtifactError
 from suite_config import parse_configuration
 from test_aggregator_publish import BODIES, URI
@@ -139,6 +139,31 @@ def wire(monkeypatch):
 
 def verify(wire, tmp_path):
     return verification.verify_public(wire["config"], OLD, tmp_path)
+
+
+def test_only_the_expected_access_denial_hides_the_private_cache():
+    host = "easyproxy-edge.yamiyu.com"
+    path = "/aggregator/internal/crawledsubs.json"
+    url = "https://" + host + path
+    response = requests.Response()
+    response.status_code = 302
+    location = f"https://aiaimimi.cloudflareaccess.com/cdn-cgi/access/login/{host}?kid=test&meta=test&redirect_url={path}"
+    page = (b"<html>\r\n<head><title>302 Found</title></head>\r\n<body>\r\n<center><h1>302 Found</h1></center>\r\n"
+            b"<hr><center>cloudflare</center>\r\n</body>\r\n</html>\r\n")
+    response._content_consumed = True
+    response._content = page
+    response.headers.update({"Location": location, "Cache-Control": "private,no-store", "Set-Cookie": "fixture=1"})
+    assert cache_is_hidden(response, url)
+    for bad in (location.replace("aiaimimi.", "other."), location + "x", location.replace(host, "foreign.invalid")):
+        response.headers["Location"] = bad
+        assert not cache_is_hidden(response, url)
+    response.headers["Location"] = location
+    assert not cache_is_hidden(response, url.replace(path, "/aggregator/subs/effective.json"))
+    response._content = page + b"unexpected"
+    assert not cache_is_hidden(response, url)
+    response._content = page
+    response.headers["ETag"] = '"fixture"'
+    assert not cache_is_hidden(response, url)
 
 
 def test_independent_verification_reads_public_bytes_and_rejects_private_cache_without_credentials(wire, tmp_path):
