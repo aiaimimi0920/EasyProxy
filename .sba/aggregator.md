@@ -7,10 +7,10 @@
    管理凭据、代理或 Python 注入变量。仅 materializer 单独取得批准的种子凭据，日志私有。
    显式空 `.env`、关闭 update/remark、拒绝注册域名和 scripts/repositories/pages 插件。
    保留批准的公开采集频道，不以永久关闭采集来冒充迁移功能等价。
-2. 原 upstream `PushToLocal` 生成 Clash/sing-box/mixed 与公开 crawledsubs；V2Ray 调用根仓
+2. 原 upstream `PushToLocal` 生成 Clash/sing-box/mixed 与私有来源缓存 crawledsubs；V2Ray 调用根仓
    已有纯转换，不进入其 R2 main。原始 crawledproxies 不发布，不修改任何独立 upstream。
 3. `publish_candidate` 取得共同许可与持久单次阶段标记后，create-only 上传准确 operation
-   的候选；每个对象完整 S3 回读，并与同一 ECH 公开出口正文核对。
+   的候选；每个对象完整 S3 回读。公开产物另核 ECH 出口正文，私有缓存只确认该出口拒绝读取。
 4. `aggregator_audit.py` 调用批准根的真实 EasyProxy 消费审计，将 operation、全部候选
    SHA-256、准确 gitlink、固定 image ID/source/platform 和审计正文绑定。promotion 要求
    同一候选 Clash URL、成功消费探针、已确认容器清理，以及 operation/digest/gitlink

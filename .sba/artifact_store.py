@@ -9,6 +9,11 @@ from coordination import ETAG, S3Store, StoreConflict, StoreUnknown, _code, _sta
 
 MAX_BYTES = 64 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,511}\Z")
+SOURCE_CACHE = "internal/crawledsubs.json"
+
+
+def is_source_cache(key: str) -> bool:
+    return key == SOURCE_CACHE or key.endswith("/" + SOURCE_CACHE)
 
 
 class ArtifactError(RuntimeError):
@@ -66,8 +71,9 @@ class ArtifactStore:
                         "application/yaml; charset=utf-8" if key.endswith(".yaml") else "text/plain; charset=utf-8")
         condition = {"IfNoneMatch": "*"} if previous is None else {"IfMatch": previous.etag}
         try:
+            cacheable = immutable and not is_source_cache(key)
             etag = self.store._put_once(key, body, condition, content_type=content_type,
-                                       cache_control="public, max-age=31536000, immutable" if immutable else "no-store")
+                                       cache_control="public, max-age=31536000, immutable" if cacheable else "no-store")
         except StoreConflict:
             raise ArtifactError("EASYPROXY_SBA_ARTIFACT_CONFLICT") from None
         except StoreUnknown:

@@ -48,11 +48,15 @@ S3 客户端使用显式凭据、固定 HTTPS 账号 endpoint、有限连接/读
 公开产物的 base URL 可由批准的 ECH origin 加 /aggregator 得到，不需要用户预先取得
 随机 r2.dev URL，也不需要公开整个 bucket 或增加 DNS 操作。其值不是新的外部配置入口。
 
-公开路径是与现有根发布合同一致的七个固定 artifact，以及明确的 candidate、releases、
-last-known-good 和 stable manifest 路径。internal/crawledsubs.json 是既有发布合同中
-已公开且 verifier 必需的来源清单，继续按公开产物对待；不得将私密来源放入该公开清单。
-原始 crawledproxies、_sba 控制记录、备份和任意新键不公开。未来新增产物必须单独审核
-允许列表，不能改成整个前缀透传。
+manifest 仍记录七个对象的大小和摘要，但只允许匿名读取六个 `subs/` 产物及其明确的
+candidate、releases、last-known-good 别名和 manifest。`internal/crawledsubs.json` 是私有
+来源缓存；当前和历史别名均在访问 R2 前返回 `404`、`Cache-Control: no-store`，不带 ETag。
+受权发布方用 R2 回读缓存正文、核对不可变副本、摘要和来源数；无凭据 verifier 只确认拒绝，
+不读取缓存正文。原始 crawledproxies、_sba 控制记录和备份也不公开。新键必须单独审核。
+
+只封入口不需要删除 R2 对象或重建节点池。旧版刷新和 verifier 要求匿名读取该缓存，
+封禁后会报错；不可为通过旧检查而恢复公开，也不能用全量更新代替入口维护。
+若历史副本曾以 immutable 分发，入口封禁不能撤回第三方已保存的内容。
 
 仅支持 GET/HEAD，不从请求拼接远端 URL，不复制对象的任意 HTTP metadata。稳定/候选
 路径 no-store，固定 release 路径可 immutable 缓存。大小限制 64 MiB，错误只返回固定
