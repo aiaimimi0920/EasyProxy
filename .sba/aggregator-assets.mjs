@@ -2,7 +2,7 @@
 const prefix = "/aggregator/";
 const publicKeys = new Set([
   "subs/clash.yaml", "subs/singbox.json", "subs/v2ray.txt", "subs/mixed.txt",
-  "subs/effective.txt", "subs/effective.json", "internal/crawledsubs.json"
+  "subs/effective.txt", "subs/effective.json"
 ]);
 const runId = "[A-Za-z0-9][A-Za-z0-9._-]{0,127}";
 const runPrefix = new RegExp(`^(?:candidate|releases)/(${runId})/(.+)$`);

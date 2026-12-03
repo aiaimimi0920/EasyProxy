@@ -3,12 +3,32 @@ import test from "node:test";
 import { isAggregatorRoute, publicArtifactKey, releaseMetadata, serveAggregatorArtifact } from "../aggregator-assets.mjs";
 
 test("only documented publication keys and run-scoped aliases are public", () => {
-  for (const key of ["subs/effective.txt", "subs/clash.yaml", "internal/crawledsubs.json", "manifests/stable.json", "candidate/manifest.json",
+  for (const key of ["subs/effective.txt", "subs/clash.yaml", "manifests/stable.json", "candidate/manifest.json",
     "candidate/subs/v2ray.txt", "candidate/123-1-abc/subs/mixed.txt", "releases/123-1-abc/subs/singbox.json",
     "releases/123-1-abc/manifest.json", "last-known-good/manifest.json", "last-known-good/subs/effective.json",
     "last-known-good/releases/123-1-abc/subs/clash.yaml"]) {
     assert.equal(publicArtifactKey("/aggregator/" + key), key);
   }
+});
+
+test("source cache is never read, even through historical aliases or HEAD", async () => {
+  const reads = [];
+  const store = Object.fromEntries(["get", "head"].map(method => [method, key => {
+    reads.push([method, key]);
+    return { size: 7, body: "private" };
+  }]));
+  for (const prefix of ["", "candidate/", "candidate/run/", "releases/run/", "last-known-good/", "last-known-good/releases/run/"]) {
+    const path = `/aggregator/${prefix}internal/crawledsubs.json`;
+    for (const method of ["GET", "HEAD"]) {
+      const request = new Request("https://edge.invalid" + path + "?v=test", { method });
+      const response = await serveAggregatorArtifact(request, { AGGREGATOR_STORE: store });
+      assert.equal(response.status, 404, `${method} ${path}`);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      assert.equal(response.headers.get("ETag"), null);
+      assert.doesNotMatch(await response.text(), /private/);
+    }
+  }
+  assert.deepEqual(reads, []);
 });
 
 test("control state, backups, private crawler data and arbitrary keys never reach R2", async () => {

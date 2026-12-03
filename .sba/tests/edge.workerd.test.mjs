@@ -13,6 +13,25 @@ import { createRuntime } from "./miniflare-runtime.mjs";
 const runtime = process.env.EASYPROXY_TEST_MINIFLARE;
 const artifacts = process.env.EASYPROXY_TEST_ARTIFACT_ROOT;
 
+function rejectedUpgrade(address, pathname, protocol) {
+  return new Promise((resolve, reject) => {
+    const request = http.get(new URL(pathname, address), { agent: false, headers: {
+      Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+      "Sec-WebSocket-Version": "13", ...(protocol ? { "Sec-WebSocket-Protocol": protocol } : {})
+    } }, response => {
+      const chunks = [];
+      response.on("data", chunk => chunks.push(chunk));
+      response.on("error", reject);
+      response.on("close", () => response.complete
+        ? resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() })
+        : reject(new Error("incomplete upgrade rejection")));
+    });
+    request.on("upgrade", (_response, socket) => { socket.destroy(); reject(new Error("unexpected upgrade")); });
+    request.setTimeout(5000, () => request.destroy(new Error("fixture timeout")));
+    request.on("error", reject);
+  });
+}
+
 for (const purpose of ["production", "preview"]) test(`SBA edge composition in real workerd (${purpose})`, { skip: !runtime || !artifacts, timeout: 30000 }, async t => {
   assert.ok(path.isAbsolute(runtime) && path.isAbsolute(artifacts));
   await mkdir(artifacts, { recursive: true });
@@ -39,6 +58,9 @@ for (const purpose of ["production", "preview"]) test(`SBA edge composition in r
   await bucket.put("_sba/backups/private.age", "encrypted-fixture");
   await bucket.put("_sba/operations/private/ech-publication.json", "private-stage-marker");
   await bucket.put("internal/crawledproxies.txt", "private-crawler-fixture");
+  const sourceKeys = ["", "candidate/", "candidate/run/", "releases/run/", "last-known-good/", "last-known-good/releases/run/"]
+    .map(prefix => prefix + "internal/crawledsubs.json");
+  for (const key of sourceKeys) await bucket.put(key, '{"private-source-fixture":{}}');
 
   await t.test("public artifact reads private R2 through existing ECH Worker composition", async () => {
     const response = await mf.dispatchFetch("https://edge.invalid/aggregator/subs/effective.txt");
@@ -51,6 +73,18 @@ for (const purpose of ["production", "preview"]) test(`SBA edge composition in r
     assert.equal(head.status, 200);
     assert.equal(await head.text(), "");
     assert.equal(head.headers.get("Content-Length"), "22");
+  });
+
+  await t.test("all source-cache aliases are hidden even when objects exist", async () => {
+    for (const key of sourceKeys) {
+      for (const method of ["GET", "HEAD"]) {
+        const res = await mf.dispatchFetch("https://edge.invalid/aggregator/" + key, { method });
+        assert.equal(res.status, 404);
+        assert.equal(res.headers.get("Cache-Control"), "no-store");
+        assert.equal(res.headers.get("ETag"), null);
+        assert.equal(await res.text(), method === "HEAD" ? "" : "Not found");
+      }
+    }
   });
 
   await t.test("private and encoded object paths cannot disclose the control record or backups", async () => {
@@ -74,17 +108,7 @@ for (const purpose of ["production", "preview"]) test(`SBA edge composition in r
     const rootResponse = await mf.dispatchFetch("https://edge.invalid/");
     assert.equal(rootResponse.status, 200);
     assert.equal(await rootResponse.text(), "WebSocket Proxy Server");
-    const rejected = await new Promise((resolve, reject) => {
-      const request = http.get(new URL("/connect", address), { headers: { Upgrade: "websocket", Connection: "Upgrade",
-        "Sec-WebSocket-Key": randomBytes(16).toString("base64"), "Sec-WebSocket-Version": "13" } }, response => {
-        const chunks = [];
-        response.on("data", chunk => chunks.push(chunk));
-        response.on("end", () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() }));
-        response.on("error", reject);
-      });
-      request.setTimeout(5000, () => request.destroy(new Error("fixture timeout")));
-      request.on("error", reject);
-    });
+    const rejected = await rejectedUpgrade(address, "/connect");
     assert.equal(rejected.status, 401);
     assert.equal(rejected.body, "Unauthorized");
   });
@@ -102,11 +126,10 @@ for (const purpose of ["production", "preview"]) test(`SBA edge composition in r
 
   if (purpose === "preview") await t.test("preview denies proxy routes including authenticated WebSocket upgrade", async () => {
     for (const pathname of ["/", "/connect", "/unknown"]) {
-      const response = await mf.dispatchFetch("https://edge.invalid" + pathname, { headers: {
-        Upgrade: "websocket", "Sec-WebSocket-Protocol": "fixture-ech-token" } });
+      const response = await rejectedUpgrade(address, pathname, "fixture-ech-token");
       assert.equal(response.status, 403);
-      assert.equal(response.headers.get("Cache-Control"), "no-store");
-      assert.equal(await response.text(), "Preview isolated");
+      assert.equal(response.headers["cache-control"], "no-store");
+      assert.equal(response.body, "Preview isolated");
     }
   });
 

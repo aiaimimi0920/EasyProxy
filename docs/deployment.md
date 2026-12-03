@@ -315,11 +315,14 @@ Run **Deploy Aggregator** with:
 - `deployment_mode`: `bootstrap`
 - `force_deploy`: `true`
 
-Confirm that the public host serves all of these paths:
+Confirm that the public host serves the stable manifest and subscription:
 
 - `/manifests/stable.json`
 - `/subs/effective.txt`
-- `/internal/crawledsubs.json`
+
+The source cache is not a public subscription. For SBA deployments, its stable
+and historical paths must reject anonymous reads, even when the objects exist in
+R2. Do not enable a legacy public bucket or discovery sync to satisfy this check.
 
 Only after the manual run and MiSub synchronization succeed should
 `EASYPROXY_AGGREGATOR_ENABLE_SCHEDULE` be set to `true`.

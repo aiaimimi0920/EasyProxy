@@ -250,11 +250,8 @@ The manifest contract defines three kinds:
 - is deployed with Cloudflare Pages + D1 as the primary production path
 - stores `subscription`, `proxy_uri`, and `connector` entries with explicit
   `kind`
-- can auto-sync `upstreams/aggregator` exported subscriptions from
-  `<aggregator-public-base>/internal/crawledsubs.json` as internal discovery
-  sources
-- re-probes those internal discovery sources inside MiSub during aggregator
-  sync as a redundant operator-safety check
+- the legacy discovery sync consumes a source list and re-probes it inside
+  MiSub; it must not use a public URL for the private SBA source cache
 - maintains a dedicated stable source bound to the Aggregator stable manifest
 - maintains `aggregator-global` as the managed public profile seeded by the
   stable source and able to retain deployment-managed runtime proxy URIs plus

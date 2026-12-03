@@ -27,6 +27,17 @@ def test_real_object_wire_conditions_metadata_and_full_readback(wire):
     assert all(method in ("PUT", "GET") for method, _ in record["requests"])
 
 
+@pytest.mark.parametrize("prefix", ["", "candidate/run/", "releases/run/", "last-known-good/releases/run/"])
+def test_private_cache_is_not_cacheable_even_when_create_only(wire, prefix):
+    create, record = wire
+    objects = ArtifactStore(create())
+    key = prefix + "internal/crawledsubs.json"
+    saved = objects.put(key, b'["fixture"]', None, immutable=True)
+    headers = record["writes"][-1]["headers"]
+    assert headers["cache-control"] == "no-store" and headers["if-none-match"] == "*"
+    assert saved.body == b'["fixture"]' and objects.get(key) == saved
+
+
 @pytest.mark.parametrize("mode", ["server-error", "response-lost", "missing-etag"])
 def test_real_unknown_put_never_replays_or_compensates(mode, wire):
     create, record = wire
