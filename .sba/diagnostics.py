@@ -24,7 +24,17 @@ PROMOTION_REASONS = frozenset({"IDENTITY", "AUDIT", "AUDIT_IMAGE", "AUDIT_CLEANU
     "STABLE_DRIFT", "CANDIDATE_DRIFT", "SNAPSHOT_DRIFT", "PUBLIC_UNKNOWN", "PUBLIC_MISMATCH",
     "READ_UNKNOWN", "CONFLICT", "WRITE_UNKNOWN", "READBACK_UNKNOWN", "COORDINATION_UNKNOWN",
     "COORDINATION_OWNERSHIP", "COORDINATION_STAGE_ALREADY_ATTEMPTED", "COORDINATION_STAGE_UNKNOWN"})
-STAGE_REASONS = {**dict.fromkeys(PAGES_STAGES, RESPONSE_REASONS), "PROMOTION": PROMOTION_REASONS}
+# 审计的公开分类与是否能释放 writer 无关；后者仍由清理证明决定。
+AUDIT_ARTIFACT_REASONS = {
+    "PUBLIC_UNKNOWN": "CANDIDATE_READBACK", "AUDIT_BUDGET": "TIME_BUDGET",
+    "AUDIT_PROCESS_START": "PROCESS_START", "AUDIT_PROCESS_EXIT": "PROCESS_EXIT",
+    "AUDIT_PROCESS_TIMEOUT": "PROCESS_TIMEOUT", "AUDIT_PROCESS_WAIT": "PROCESS_WAIT",
+    "AUDIT_TERMINATION_UNKNOWN": "TERMINATION", "AUDIT_CLEANUP_UNKNOWN": "CLEANUP",
+    "AUDIT_CLEANUP": "CLEANUP", "AUDIT_RESULT": "RESULT", "RESPONSE_UNKNOWN": "RESULT",
+    "AUDIT_IMAGE": "IMAGE", "AUDIT_EVIDENCE_UNKNOWN": "EVIDENCE",
+}
+STAGE_REASONS = {**dict.fromkeys(PAGES_STAGES, RESPONSE_REASONS), "PROMOTION": PROMOTION_REASONS,
+                 "AUDIT": frozenset(AUDIT_ARTIFACT_REASONS.values())}
 
 
 def valid_reason(stage, reason):
@@ -78,7 +88,16 @@ def phase(stage: str):
         raise
     except Exception as error:
         reason = None
-        if stage == "PROMOTION":
+        if stage == "AUDIT":
+            from artifact_store import ArtifactError
+            from audit_image import AuditImageError
+            from audit_runner import AuditStoppedError
+            if type(error) in (ArtifactError, AuditStoppedError) and len(error.args) == 1 and type(error.args[0]) is str:
+                reason = next((public for code, public in AUDIT_ARTIFACT_REASONS.items()
+                               if error.args[0] == "EASYPROXY_SBA_ARTIFACT_" + code), None)
+            elif type(error) is AuditImageError and error.args == ("EASYPROXY_SBA_AUDIT_IMAGE",):
+                reason = "IMAGE"
+        elif stage == "PROMOTION":
             from artifact_store import ArtifactError
             from coordination import CoordinationError
             if type(error) is ArtifactError:

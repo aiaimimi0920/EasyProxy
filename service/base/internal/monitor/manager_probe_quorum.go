@@ -179,6 +179,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 		sem := make(chan struct{}, workerLimit)
 		var wg sync.WaitGroup
 		var scheduleErr error
+		failures := probeFailureLog{logger: m.logger}
 
 	scheduling:
 		for _, task := range tasks {
@@ -225,9 +226,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 				}
 				if probeErr != nil {
 					failed.Add(1)
-					if m.logger != nil {
-						m.logger.Warn("probe failed for ", task.tag, ": ", probeErr)
-					}
+					failures.record(probeErr)
 					return
 				}
 				if int(available.Add(1)) >= minAvailable {
@@ -237,6 +236,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 		}
 
 		wg.Wait()
+		failures.report(generation)
 		if roundErr := roundCtx.Err(); roundErr != nil && scheduleErr == nil {
 			scheduleErr = roundErr
 		}

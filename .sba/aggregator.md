@@ -33,6 +33,11 @@ manifest 仍旧，必须报告 UNKNOWN 并保留 writer，后续不得重放或�
 已尝试 promotion、归属漂移或终止记录/CAS 未知仍保留阻断；不新增跨任务抢锁或自动重放。
 只读消费者应以 manifest 指向的 immutable release 及其摘要为一致性依据。
 
+调度日志中的 `EASYPROXY_SBA_AUDIT_<分类>_UNKNOWN` 只定位失败环节，例如 `CANDIDATE_READBACK`
+指候选回读，`PROCESS_EXIT` 指子进程非零退出，`PROCESS_TIMEOUT` 指等待超时；`TERMINATION` 或
+`CLEANUP` 表示不能确认终止或清理。旧版或无法安全分类的错误仍为 `EASYPROXY_SBA_AUDIT_UNKNOWN`。
+错误码不是当前 writer 的状态，也不授权重试；仍须核对协调记录。不会公开审计日志、订阅 URL 或响应正文。
+
 ## MiSub 受限管理同步
 
 `misub_sync.py` 复用同一候选和真实审计校验，读取无迁移/Cron 副作用的 backup export 与

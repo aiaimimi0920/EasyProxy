@@ -144,6 +144,24 @@ def test_persisted_evidence_is_a_fixed_allowlist_not_a_redacted_copy():
     assert evidence["stableUriCount"] == evidence["invalidUriCount"] == 1
 
 
+@pytest.mark.parametrize("failure", [audit.StoreUnknown, audit.StoreConflict])
+def test_evidence_write_failure_is_classified_without_retry_or_unlock(failure, monkeypatch):
+    from diagnostics import StageError, phase
+    owner, _, public = setup()
+    permit = owner.begin("deploy", OLD)
+    calls = []
+    def failed(operation, stage, _body):
+        calls.append((operation, stage))
+        raise failure("private-provider-body")
+    monkeypatch.setattr(owner.store, "create_stage", failed)
+    with pytest.raises(StageError) as caught:
+        with phase("AUDIT"):
+            audit.persist_audit_evidence(owner, permit, audit_receipt(permit, public))
+    assert str(caught.value) == "EASYPROXY_SBA_AUDIT_EVIDENCE_UNKNOWN"
+    assert calls == [(permit.operation_id, "aggregator-audit-result")]
+    assert state(owner.store)["writer"] is not None
+
+
 def test_audit_image_credentials_and_daemon_overrides_are_not_inherited(tmp_path, monkeypatch):
     for name in ("DOCKER_HOST", "DOCKER_CONFIG", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "CLOUDFLARE_API_TOKEN"):
         monkeypatch.setenv(name, "must-not-inherit")

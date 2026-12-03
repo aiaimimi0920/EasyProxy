@@ -45,7 +45,7 @@ def test_historical_release_advertised_only_exact_audit_timeout_update_recovery(
 
 def test_current_release_retires_version_bound_one_time_repairs():
     manifest = json.loads((Path(__file__).parents[1] / "manifest.json").read_bytes())
-    assert manifest["version"] == "1.0.28"
+    assert manifest["version"] == "1.0.29"
     assert manifest["entrypoint"] == "springbok.mjs"
     assert "repair" not in manifest["actions"] and "repairs" not in manifest
 

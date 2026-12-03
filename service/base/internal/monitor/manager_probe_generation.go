@@ -182,6 +182,7 @@ func (m *Manager) probeGenerationWithOptions(
 	var completed atomic.Int32
 	var available atomic.Int32
 	var failed atomic.Int32
+	failures := probeFailureLog{logger: m.logger}
 	var scheduleErr error
 scheduling:
 	for _, task := range tasks {
@@ -232,15 +233,14 @@ scheduling:
 			completed.Add(1)
 			if probeErr != nil {
 				failed.Add(1)
-				if m.logger != nil {
-					m.logger.Warn("probe failed for ", task.tag, ": ", probeErr)
-				}
+				failures.record(probeErr)
 			} else {
 				available.Add(1)
 			}
 		}(task)
 	}
 	wg.Wait()
+	failures.report(generation)
 	summary.Completed = int(completed.Load())
 	summary.Available = int(available.Load())
 	summary.Failed = int(failed.Load())

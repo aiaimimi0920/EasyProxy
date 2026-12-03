@@ -212,7 +212,7 @@ func (r *routeOutbound) DialContext(ctx context.Context, network string, destina
 	if policy == routerule.PolicyDirect {
 		conn, err := r.direct.DialContext(ctx, network, destination)
 		if err != nil {
-			return nil, err
+			return nil, E.Cause(err, "gateway direct")
 		}
 		r.directCount.Add(1)
 		return r.trackConn(network, conn), nil
@@ -224,7 +224,7 @@ func (r *routeOutbound) DialContext(ctx context.Context, network string, destina
 			return r.trackConn(network, conn), nil
 		}
 		if !r.mayFallback(directive) {
-			return nil, err
+			return nil, E.Cause(err, "gateway proxy")
 		}
 	}
 	if !r.mayFallback(directive) {
@@ -232,7 +232,7 @@ func (r *routeOutbound) DialContext(ctx context.Context, network string, destina
 	}
 	conn, err := r.direct.DialContext(ctx, network, destination)
 	if err != nil {
-		return nil, err
+		return nil, E.Cause(err, "gateway direct fallback")
 	}
 	r.noNodeFallbackCount.Add(1)
 	r.directCount.Add(1)

@@ -76,13 +76,18 @@ def run_audit(args: list[str], output: Path, env: dict, *, lifecycle, timeout: i
     child = None
     preclaimed = lifecycle.journal.exists()
     code = None
+    failure = "PROCESS_EXIT"
     try:
         with (output / "audit.private.log").open("xb") as log:
             child = subprocess.Popen(args, cwd=output, env=env, stdin=subprocess.DEVNULL,
                                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             code = child.wait(timeout=timeout)
+    except (subprocess.TimeoutExpired, TimeoutError):
+        code = None
+        failure = "PROCESS_TIMEOUT"
     except (OSError, subprocess.SubprocessError):
         code = None
+        failure = "PROCESS_START" if child is None else "PROCESS_WAIT"
     with _defer_sigalrm():
         if code == 0:
             if child is not None:
@@ -128,4 +133,4 @@ def run_audit(args: list[str], output: Path, env: dict, *, lifecycle, timeout: i
             lifecycle.assert_absent()
         except (OSError, RuntimeError, subprocess.SubprocessError):
             raise ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_CLEANUP_UNKNOWN") from None
-    raise AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_UNKNOWN")
+    raise AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_" + failure)

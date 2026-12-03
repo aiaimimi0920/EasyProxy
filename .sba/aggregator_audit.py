@@ -13,9 +13,9 @@ from aggregator_build import _environment
 from audit_runner import AuditStoppedError, container_owner, run_audit
 from audit_image import AuditImage, image_identity, verify_image
 from aggregator_publish import Candidate, PublicArtifacts, RAW, _validate
-from artifact_store import require
+from artifact_store import ArtifactError, require
 from cloudflare_http import decode_object
-from coordination import Coordinator, Permit, ETAG, _encode
+from coordination import Coordinator, Permit, ETAG, StoreConflict, StoreUnknown, _encode
 from sources import inspect_checkout, inspect_gitlink_checkout
 
 
@@ -49,7 +49,10 @@ def persist_audit_evidence(owner: Coordinator, permit: Permit, audit: Audit) -> 
         "invalidUriCount": sum(type(uri) is not str or re.fullmatch(r"[a-z][a-z0-9+.-]*://[^\s]+", uri) is None
                                for uri in uris) if bounded else None})
     owner.assert_owned(permit)
-    etag = owner.store.create_stage(permit.operation_id, "aggregator-audit-result", evidence)
+    try:
+        etag = owner.store.create_stage(permit.operation_id, "aggregator-audit-result", evidence)
+    except (StoreConflict, StoreUnknown):
+        raise ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_EVIDENCE_UNKNOWN") from None
     require(type(etag) is str and ETAG.fullmatch(etag) is not None, "AUDIT_EVIDENCE_UNKNOWN")
     owner.assert_owned(permit)
 
@@ -81,7 +84,7 @@ def audit_candidate(owner: Coordinator, permit: Permit, candidate: Candidate, pu
         alarm_left = signal.getitimer(signal.ITIMER_REAL)[0]
         if alarm_left > 0:
             if alarm_left < 300:
-                raise AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_UNKNOWN")
+                raise AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_BUDGET")
             audit_timeout = min(1500, int(alarm_left - 240))
             scenario_timeout = min(1080, max(60, audit_timeout - 180))
     owner.claim_stage(permit, "aggregator-audit")
@@ -91,8 +94,11 @@ def audit_candidate(owner: Coordinator, permit: Permit, candidate: Candidate, pu
           "--docker-network-name", "", "--image", image.image_id, "--expected-image-id", image.image_id,
           "--expected-source-sha", image.source_sha, "--scenario-timeout-seconds", str(scenario_timeout)],
          output, env, lifecycle=lifecycle, timeout=audit_timeout)
-    require(summary.is_file() and not summary.is_symlink() and summary.stat().st_size <= 16 * 1024 * 1024, "AUDIT")
-    value = decode_object(summary.read_bytes(), require)
+    try:
+        require(summary.is_file() and not summary.is_symlink() and summary.stat().st_size <= 16 * 1024 * 1024, "AUDIT_RESULT")
+        value = decode_object(summary.read_bytes(), require)
+    except OSError:
+        raise ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_RESULT") from None
     require(value.get("container_cleanup_confirmed") is True, "AUDIT_CLEANUP")
     expected = image_identity(image)
     require(value.get("validated_image") == image.image_id and value.get("image_identity") == {
