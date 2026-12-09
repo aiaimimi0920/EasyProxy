@@ -206,6 +206,9 @@ def build_aggregator(root: Path, repository: str, source_sha: str, output: Path,
             generated = (artifacts / "public-clash.artifact").stat()
             require((generated.st_mtime_ns, generated.st_ctime_ns, generated.st_size) != previous_clash_stamp,
                     "OUTPUT_REFRESH")
+        # The approved crawler may emit HTTP entries. Publish a cache the next reader can use.
+        from generation_sources import normalize_source_cache
+        bodies[ARTIFACTS["crawledsubs"]] = normalize_source_cache(bodies[ARTIFACTS["crawledsubs"]])
         from subscription_sources import record_registered
         bodies["subs/clash.yaml"] = record_registered(bodies["subs/clash.yaml"], registered, output)
     with phase("GENERATION_CONVERSION"):

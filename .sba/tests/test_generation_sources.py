@@ -9,7 +9,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import generation_sources as sources
 from artifact_store import ArtifactError, Object
+import test_aggregator_publish as publication
 from test_aggregator_publish import deployed, OLD
+
+
+SAFE_CACHE = b'{"https://fixture.invalid/sub":{"push_to":["public"]}}'
+LEGACY_CACHE = SAFE_CACHE[:-1] + b', "http://legacy.invalid/sub?token=private":{}}'
 
 
 @pytest.mark.parametrize("body", [b'[]', b'{}', b'not-json', b'{"file:///private":{}}',
@@ -20,10 +25,28 @@ def test_untrusted_cache_is_rejected_without_exposing_its_content(body):
     assert "secret" not in str(caught.value)
 
 
-@pytest.mark.parametrize("drift", [None, "version", "artifact", "control"])
+@pytest.mark.parametrize("body", [
+    b'{"http://legacy.invalid/sub":{}}',
+    SAFE_CACHE[:-1] + b', "file:///private":{}}',
+    SAFE_CACHE[:-1] + b', "http://secret@legacy.invalid/sub":{}}',
+    SAFE_CACHE[:-1] + b', "http://legacy.invalid/sub":[]}',
+    SAFE_CACHE[:-1] + b', "https://fixture.invalid/sub":{}}',
+])
+def test_source_cache_recovery_does_not_hide_other_validation_errors(body):
+    with pytest.raises(ArtifactError, match="SOURCE_CACHE") as caught:
+        sources.normalize_source_cache(body)
+    assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("drift", [None, "version", "artifact", "control", "legacy-http"])
 def test_load_requires_owned_stable_integrity_and_unchanged_control_and_never_writes(monkeypatch, drift):
     import aggregator_publish
     monkeypatch.setattr(aggregator_publish, "inspect_checkout", lambda *_: [{"path": "upstreams/aggregator", "sourceSha": "e" * 40}])
+    if drift == "legacy-http":
+        # Model the already-published mixed cache with the real digest/manifest path.
+        with pytest.raises(ArtifactError, match="SOURCE_CACHE"):
+            sources.validate_sources(LEGACY_CACHE)
+        monkeypatch.setattr(publication, "BODIES", {**publication.BODIES, "internal/crawledsubs.json": LEGACY_CACHE})
     owner, objects, public, _, _ = deployed()
     closed = []
     owner.store.client = SimpleNamespace(close=lambda: closed.append("store"))
@@ -45,7 +68,12 @@ def test_load_requires_owned_stable_integrity_and_unchanged_control_and_never_wr
     expected = {**OLD, "sourceSha": "0" * 40} if drift == "version" else OLD
     before = (list(owner.store.writes), list(objects.writes), dict(owner.store.stages))
     credentials = dict.fromkeys(("EASYPROXY_R2_ACCESS_KEY_ID", "EASYPROXY_R2_SECRET_ACCESS_KEY"), "fixture")
-    if drift:
+    if drift == "legacy-http":
+        inputs = sources.load_previous_inputs(config, expected, credentials)
+        assert inputs["internal/crawledsubs.json"] == SAFE_CACHE
+        assert inputs["subs/clash.yaml"] == objects.get("subs/clash.yaml").body
+        assert objects.get("internal/crawledsubs.json").body == LEGACY_CACHE
+    elif drift:
         with pytest.raises(ArtifactError):
             sources.load_previous_inputs(config, expected, credentials)
     else:

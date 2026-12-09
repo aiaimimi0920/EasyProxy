@@ -76,6 +76,16 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     if generation_config_idle:
         with phase("WRITER"):
             assert_generation_config_idle(request, values)
+    promotion_recovery = request.action == "repair" and request.context.get("repairId") in (PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID)
+    source_release = GENERATION_CONFIG_IDLE_ACTIVE_RELEASE if generation_config_idle else AUDIT_TIMEOUT_ACTIVE_RELEASE if audit_timeout_recovery else WRITER_IDLE_ACTIVE_RELEASE if writer_idle else MIGRATION_ACTIVE_RELEASE if promotion_recovery else request.previous
+    previous_inputs = None
+    registered = []
+    if request.action == "update" or promotion_recovery or writer_idle or audit_timeout_recovery or generation_config_idle:
+        with phase("GENERATION_BASELINE"):
+            previous_inputs = load_previous_inputs(request.config, source_release, values)
+    if request.action == "update" or writer_idle or audit_timeout_recovery or generation_config_idle:
+        with phase("GENERATION_REGISTRY"):
+            registered = load_registered_subscriptions(request.config, values)
     with phase("TOOLS"):
         tools = prepare_linux_tools(output / "tools")
     with phase("RUNTIME"):
@@ -85,10 +95,6 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     with phase("SEALER"):
         sealer = build_sealer(root, request.config.repository, request.source_sha, tools, output / "sealer")
     with phase("GENERATION"):
-        promotion_recovery = request.action == "repair" and request.context.get("repairId") in (PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID)
-        source_release = GENERATION_CONFIG_IDLE_ACTIVE_RELEASE if generation_config_idle else AUDIT_TIMEOUT_ACTIVE_RELEASE if audit_timeout_recovery else WRITER_IDLE_ACTIVE_RELEASE if writer_idle else MIGRATION_ACTIVE_RELEASE if promotion_recovery else request.previous
-        previous_inputs = load_previous_inputs(request.config, source_release, values) if request.action == "update" or promotion_recovery or writer_idle or audit_timeout_recovery or generation_config_idle else None
-        registered = load_registered_subscriptions(request.config, values) if request.action == "update" or writer_idle or audit_timeout_recovery or generation_config_idle else []
         bodies = build_aggregator(root, request.config.repository, request.source_sha, output / "generation",
                                   seed_secrets={key: values[key] for key in SEED_SECRETS}, previous_inputs=previous_inputs,
                                   registered_subscriptions=registered)

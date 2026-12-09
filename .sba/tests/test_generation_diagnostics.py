@@ -26,7 +26,7 @@ CASES = {
 }
 
 
-def fixture(tmp_path, monkeypatch, failure=None):
+def fixture(tmp_path, monkeypatch, failure=None, source_cache=b'{"https://source.invalid/sub":{}}'):
     root = tmp_path / "root"
     root.mkdir()
     scripts = root / "scripts"
@@ -62,7 +62,7 @@ def fixture(tmp_path, monkeypatch, failure=None):
                 "public-clash": b"proxies: [{name: fixture}]\n",
                 "public-singbox": b'{"outbounds":[{"type":"direct"}]}',
                 "public-mixed": payload,
-                "crawledsubs": b'{"fixture":[]}',
+                "crawledsubs": source_cache,
             }
             for name, body in bodies.items():
                 if failure != "outputs" or name != "public-clash":
@@ -101,6 +101,23 @@ def test_success_keeps_original_bodies_and_single_generation_call(tmp_path, monk
     assert calls == ["config", "generation"]
 
 
+@pytest.mark.parametrize("valid", [False, True])
+def test_generated_cache_drops_cleartext_sources_before_the_next_round(tmp_path, monkeypatch, valid):
+    cleartext = b'"http://legacy.invalid/sub?token=private":{}'
+    secure = b'"https://source.invalid/sub":{"push_to":["public"]}'
+    raw = b"{" + cleartext + (b"," + secure if valid else b"") + b"}"
+    root, output, calls = fixture(tmp_path, monkeypatch, source_cache=raw)
+    options = dict(seed_secrets=dict.fromkeys(build.SEED_SECRETS, build.DISABLED_SEED))
+    if valid:
+        bodies = build.build_aggregator(root, "owner/repo", "a" * 40, output, **options)
+        assert bodies["internal/crawledsubs.json"] == b"{" + secure + b"}"
+    else:
+        with pytest.raises(StageError) as caught:
+            build.build_aggregator(root, "owner/repo", "a" * 40, output, **options)
+        assert safe_error_code(caught.value) == "EASYPROXY_SBA_GENERATION_OUTPUTS_SOURCE_CACHE_UNKNOWN"
+    assert calls == ["config", "generation"]
+
+
 @pytest.mark.parametrize("code", [
     "SECRETS", "BUILD_CONFIG", "CONFIG", "OUTPUT", "SOURCE_CACHE", "INPUT", "FORMAT", "EMPTY",
     "SUBSCRIPTION_URL", "SUBSCRIPTION_FETCH", "SUBSCRIPTION_EMPTY", "SUBSCRIPTION_SIZE", "SUBSCRIPTION_OUTPUT",
@@ -123,6 +140,29 @@ def test_config_does_not_export_unrecognized_errors(error):
         raise error
     assert result_diagnostics(caught.value) == {"failedStep": "generation-config"}
     assert PRIVATE not in str(caught.value)
+
+
+@pytest.mark.parametrize("failed_step,expected,failure", [
+    ("load_previous_inputs", "GENERATION_BASELINE_STABLE_DRIFT", "ARTIFACT_STABLE_DRIFT"),
+    ("load_registered_subscriptions", "GENERATION_REGISTRY_SUBSCRIPTION_URL", "ARTIFACT_SUBSCRIPTION_URL"),
+])
+def test_update_rejects_bad_generation_inputs_before_provisioning_tools(tmp_path, monkeypatch, failed_step, expected, failure):
+    import application
+    from request import SECRETS
+    from test_request import fixture as request_fixture, parse
+
+    def reject(*_):
+        raise ArtifactError("EASYPROXY_SBA_" + failure)
+
+    root = tmp_path / "source"
+    monkeypatch.setattr(application, "inspect_checkout", lambda *_: None)
+    monkeypatch.setattr(application, "load_previous_inputs", lambda *_: {})
+    monkeypatch.setattr(application, failed_step, reject)
+    monkeypatch.setattr(application, "prepare_linux_tools", lambda *_: pytest.fail("unexpected tool provisioning"))
+    with pytest.raises(StageError) as caught:
+        application.execute(parse(request_fixture("update")), root, tmp_path / "output",
+                            environment=dict.fromkeys(SECRETS, build.DISABLED_SEED))
+    assert safe_error_code(caught.value) == "EASYPROXY_SBA_" + expected + "_UNKNOWN"
 
 
 def test_registered_fetch_failure_stops_update_before_migration_and_publication(tmp_path, monkeypatch):

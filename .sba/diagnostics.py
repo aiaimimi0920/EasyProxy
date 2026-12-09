@@ -15,7 +15,8 @@ PAGES_STAGES = frozenset({"PAGES_BUILD", "PAGES_PROJECT_READ", "PAGES_PARENT_VER
 STAGES = {"SOURCE", "PYTHON", "CREDENTIALS", "OUTPUT", "TOOLS", "RUNTIME", "IMAGE", "SEALER", "GENERATION",
           "PRISTINE", "FRESH_PRISTINE", "MIGRATION", "PUBLISH", "VERIFY", "DESTROY_PREVIEW", "WRITER", "D1", "GITHUB",
           "EDGE", "PAGES", "DOMAINS", "CANDIDATE", "AUDIT", "PROMOTION", "SYNC", "COMMIT", "REFRESH_ABORT",
-          "GENERATION_SOURCE", "GENERATION_RUNTIME", "GENERATION_CONFIG", "GENERATION_COLLECT",
+          "GENERATION_BASELINE", "GENERATION_REGISTRY", "GENERATION_SOURCE", "GENERATION_RUNTIME",
+          "GENERATION_CONFIG", "GENERATION_COLLECT",
           "GENERATION_READBACK", "GENERATION_OUTPUTS", "GENERATION_CONVERSION", "GENERATION_VALIDATION"} | PAGES_STAGES
 
 # 只识别本地 ArtifactError 的完整固定码；不截取/回显任意异常正文。
@@ -38,8 +39,24 @@ GENERATION_CONFIG_CODES = {"EASYPROXY_SBA_ARTIFACT_" + code: code for code in (
     "SECRETS", "BUILD_CONFIG", "CONFIG", "OUTPUT", "SOURCE_CACHE", "INPUT", "FORMAT", "EMPTY",
     "SUBSCRIPTION_URL", "SUBSCRIPTION_FETCH", "SUBSCRIPTION_EMPTY", "SUBSCRIPTION_SIZE", "SUBSCRIPTION_OUTPUT",
 )}
+GENERATION_BASELINE_CODES = {"EASYPROXY_SBA_ARTIFACT_" + code: code for code in (
+    "SOURCE_CACHE", "SOURCE_CACHE_IDENTITY", "SOURCE_CACHE_DRIFT", "INPUT", "FORMAT", "EMPTY",
+    "STABLE_MISSING", "STABLE_IDENTITY", "STABLE_MANIFEST", "STABLE_DRIFT", "COUNTS",
+    "READ_UNKNOWN", "PUBLIC_UNKNOWN", "PUBLIC_MISMATCH",
+)}
+GENERATION_REGISTRY_ARTIFACT_CODES = {"EASYPROXY_SBA_ARTIFACT_" + code: code for code in (
+    "SUBSCRIPTION_URL", "SUBSCRIPTION_AGENT", "SUBSCRIPTION_SOURCE",
+)}
+GENERATION_REGISTRY_MISUB_CODES = {"EASYPROXY_SBA_MISUB_" + code: "MISUB_" + code for code in (
+    "LOGIN_DENIED", "LOGIN_UNKNOWN", "REQUEST_UNKNOWN", "RESPONSE_UNKNOWN", "SNAPSHOT",
+)}
 STAGE_REASONS = {**dict.fromkeys(PAGES_STAGES, RESPONSE_REASONS), "PROMOTION": PROMOTION_REASONS,
-                 "AUDIT": frozenset(AUDIT_ARTIFACT_REASONS.values())}
+                 "AUDIT": frozenset(AUDIT_ARTIFACT_REASONS.values()),
+                 "GENERATION_CONFIG": frozenset(GENERATION_CONFIG_CODES.values()),
+                 "GENERATION_OUTPUTS": frozenset({"SOURCE_CACHE"}),
+                 "GENERATION_BASELINE": frozenset(GENERATION_BASELINE_CODES.values()),
+                 "GENERATION_REGISTRY": frozenset((*GENERATION_REGISTRY_ARTIFACT_CODES.values(),
+                                                  *GENERATION_REGISTRY_MISUB_CODES.values()))}
 
 
 def valid_reason(stage, reason):
@@ -97,6 +114,25 @@ def phase(stage: str):
             from artifact_store import ArtifactError
             if type(error) is ArtifactError and len(error.args) == 1 and type(error.args[0]) is str:
                 provider_code = GENERATION_CONFIG_CODES.get(error.args[0])
+        elif stage == "GENERATION_BASELINE":
+            from artifact_store import ArtifactError
+            from coordination import StoreUnknown
+            if type(error) is ArtifactError and len(error.args) == 1 and type(error.args[0]) is str:
+                reason = GENERATION_BASELINE_CODES.get(error.args[0])
+            elif type(error) is StoreUnknown:
+                reason = "READ_UNKNOWN"
+        elif stage == "GENERATION_OUTPUTS":
+            from artifact_store import ArtifactError
+            if type(error) is ArtifactError and error.args == ("EASYPROXY_SBA_ARTIFACT_SOURCE_CACHE",):
+                reason = "SOURCE_CACHE"
+        elif stage == "GENERATION_REGISTRY":
+            from artifact_store import ArtifactError
+            from misub_sync import MiSubError
+            if len(error.args) == 1 and type(error.args[0]) is str:
+                if type(error) is ArtifactError:
+                    reason = GENERATION_REGISTRY_ARTIFACT_CODES.get(error.args[0])
+                elif type(error) is MiSubError:
+                    reason = GENERATION_REGISTRY_MISUB_CODES.get(error.args[0])
         elif stage == "AUDIT":
             from artifact_store import ArtifactError
             from audit_image import AuditImageError

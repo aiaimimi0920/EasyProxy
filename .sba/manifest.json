@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "easyproxy-cloud",
   "name": "EasyProxy 云套件",
-  "version": "1.0.32",
+  "version": "1.0.33",
   "entrypoint": "springbok.mjs",
   "runtime": {
     "runner": "ubuntu-24.04",

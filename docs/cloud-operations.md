@@ -556,6 +556,10 @@ Global runtime manifest 或 `subs/effective.txt` / `subs/effective.json`，不�
 先剔除这部分用户节点，再使用订阅的本轮内容；因此每日轮换、来源禁用/删除不会把旧订阅
 节点经 `remains` 缓存继续带回。摘要不是健康结论，任何继承的 agg 节点也必须重新审计。
 
+只读继承旧池时，先校验原始稳定清单、私有缓存及公开对象，再从交给收集器的缓存副本剔除
+`http://` 来源。新生成的私有缓存也按同一规则处理，不改写 URL、不覆盖旧基线；无法解析、
+结构不合法或没有剩余 HTTPS 来源的缓存仍拒绝。源计数和摘要基于实际发布的过滤后缓存。
+
 下载失败、空响应、某个来源没有可解析候选或转换后未进入合并池时，本轮生成明确失败，
 不以空源伪装成功、不发布半批新池。生成在获取发布 writer 之前完成，因此这类失败保留
 上一成功发布的池，不占用新的持久 writer。已进入发布阶段的 UNKNOWN 继续遵循原有停写规则。
@@ -564,6 +568,11 @@ SpringBok 应用回执中的 `EASYPROXY_SBA_GENERATION_CONFIG_UNKNOWN` 表示生
 会在 `diagnostics.providerCode` 标明已知原因，例如 `SECRETS`（种子输入）、`BUILD_CONFIG`（配置物化）、
 `SOURCE_CACHE`（旧来源缓存）或 `SUBSCRIPTION_FETCH`（登记源下载失败）。不会回传来源标识、地址或响应正文。
 旧回执或无法安全分类的错误没有子码，不能据此推断是哪个来源，也不应重跑原任务。
+
+周期刷新在候选生成通过后才构建审计镜像。更新也在准备工具前检查旧池及来源登记。失败使用固定分类区分旧池基线读取
+（`GENERATION_BASELINE`）、MiSub 来源登记读取（`GENERATION_REGISTRY`）和生成配置
+（例如 `GENERATION_CONFIG_SUBSCRIPTION_FETCH`）；不输出来源地址、响应内容或凭据。
+这不改变发布门禁、失败保留旧池或持久 writer 的处理方式。
 
 ### 周期
 
