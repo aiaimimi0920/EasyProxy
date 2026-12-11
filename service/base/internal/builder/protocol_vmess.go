@@ -158,8 +158,8 @@ func buildVMessOptions(rawURI string, skipCertVerify bool) (option.VMessOutbound
 		if vmess.ALPN != "" {
 			tlsOptions.ALPN = badoption.Listable[string](strings.Split(vmess.ALPN, ","))
 		}
-		if vmess.FP != "" {
-			tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: vmess.FP}
+		if err := setUTLSFingerprint(tlsOptions, vmess.FP); err != nil {
+			return option.VMessOutboundOptions{}, err
 		}
 		opts.OutboundTLSOptionsContainer = option.OutboundTLSOptionsContainer{TLS: tlsOptions}
 	}

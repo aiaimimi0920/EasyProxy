@@ -540,7 +540,9 @@ ZenProxy/ECH connector 参数；不包含普通订阅的原始地址。
 2. 每个普通订阅重新下载到私有生成目录，再交给批准的 agg 解析/转换器。每个来源有单独的
    本地转换产物，检查它确实贡献了候选节点，不能以 HTTP 200 或整批 agg 成功掩盖漏源。
 3. 所有普通订阅候选与 agg 候选合并、去重，交给准确版本 EasyProxy 镜像进行真实消费审计。
-   下载成功、格式正确和转换成功均不代表节点可用。
+   下载成功、格式正确和转换成功均不代表节点可用。构建出站时，若节点显式指定了当前
+   sing-box 不支持的 uTLS 指纹（如 `unsafe`），只跳过该节点，不改写成默认指纹或关闭 TLS。
+   全部候选无效时审计仍须失败，不能用空池覆盖稳定版。
 4. 只有审计返回的 `stable_available_uris` 才进入 `subs/effective.*` 和 MiSub Global 托管节点。
    Global 的 `subscriptions` 固定为空；普通订阅 URL 不下发 NAS。
 5. ZenProxy/ECH 不在云端预先展开为静态节点。Global 下发它们的 connector 参数，NAS 自行

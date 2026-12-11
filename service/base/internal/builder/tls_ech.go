@@ -19,6 +19,21 @@ import (
 	"github.com/sagernet/sing/common/json/badoption"
 )
 
+// Match sing-box v1.12.25 common/tls.uTLSClientHelloID. Reject an unsupported
+// fingerprint per node, before box.New can abort the entire subscription.
+func setUTLSFingerprint(tls *option.OutboundTLSOptions, fp string) error {
+	switch fp {
+	case "":
+		return nil
+	case "chrome", "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk",
+		"firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized":
+		tls.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
+		return nil
+	default:
+		return errors.New("unsupported uTLS fingerprint")
+	}
+}
+
 func buildTLSOptions(query url.Values, skipCertVerify bool) (*option.OutboundTLSOptions, error) {
 	security := strings.ToLower(query.Get("security"))
 	if security == "" || security == "none" {
@@ -39,8 +54,11 @@ func buildTLSOptions(query url.Values, skipCertVerify bool) (*option.OutboundTLS
 		tlsOptions.ALPN = badoption.Listable[string](strings.Split(alpn, ","))
 	}
 	fp := query.Get("fp")
-	if fp != "" {
-		tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
+	if security == "reality" && fp == "" {
+		fp = "chrome"
+	}
+	if err := setUTLSFingerprint(tlsOptions, fp); err != nil {
+		return nil, err
 	}
 	if echValue := query.Get("ech"); echValue != "" {
 		echOptions := &option.OutboundECHOptions{Enabled: true}
@@ -62,13 +80,6 @@ func buildTLSOptions(query url.Values, skipCertVerify bool) (*option.OutboundTLS
 			return nil, err
 		}
 		tlsOptions.Reality = &option.OutboundRealityOptions{Enabled: true, PublicKey: publicKey, ShortID: shortID}
-		// Reality requires uTLS; use default fingerprint if not specified
-		if tlsOptions.UTLS == nil {
-			if fp == "" {
-				fp = "chrome"
-			}
-			tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
-		}
 	}
 	return tlsOptions, nil
 }

@@ -56,7 +56,7 @@ def test_historical_release_advertised_only_exact_generation_config_idle_update_
 
 def test_current_release_retires_version_bound_one_time_repairs():
     manifest = json.loads((Path(__file__).parents[1] / "manifest.json").read_bytes())
-    assert manifest["version"] == "1.0.33"
+    assert manifest["version"] == "1.0.34"
     assert manifest["entrypoint"] == "springbok.mjs"
     assert "repair" not in manifest["actions"] and "repairs" not in manifest
 

@@ -35,8 +35,8 @@ func buildTrojanTLSOptions(query url.Values, skipCertVerify bool) (*option.Outbo
 		tlsOptions.ALPN = badoption.Listable[string](strings.Split(alpn, ","))
 	}
 
-	if fp := query.Get("fp"); fp != "" {
-		tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
+	if err := setUTLSFingerprint(tlsOptions, query.Get("fp")); err != nil {
+		return nil, err
 	}
 
 	return tlsOptions, nil

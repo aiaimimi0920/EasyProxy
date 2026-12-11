@@ -103,8 +103,8 @@ func buildAnyTLSOptions(u *url.URL, skipCertVerify bool) (option.AnyTLSOutboundO
 	if alpn := query.Get("alpn"); alpn != "" {
 		tlsOptions.ALPN = badoption.Listable[string](strings.Split(alpn, ","))
 	}
-	if fp := query.Get("fp"); fp != "" {
-		tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
+	if err := setUTLSFingerprint(tlsOptions, query.Get("fp")); err != nil {
+		return option.AnyTLSOutboundOptions{}, err
 	}
 	opts.OutboundTLSOptionsContainer = option.OutboundTLSOptionsContainer{TLS: tlsOptions}
 
