@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"easy_proxies/internal/config"
@@ -60,6 +61,39 @@ func TestManifestTimeoutRetry(t *testing.T) {
 				t.Fatalf("calls=%d error=%v", calls, err)
 			}
 		})
+	}
+}
+
+func TestManifestStalledBodyHasRecoveryWindow(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.SourceSync.ManifestURL = "https://manifest.invalid/sources"
+	cfg.SourceSync.RequestTimeout = time.Minute
+	var first context.Context
+	calls := 0
+	start := time.Now()
+	m := &Manager{ctx: context.Background(), logger: defaultLogger{}, httpClient: &http.Client{
+		Transport: connectorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			deadline, ok := req.Context().Deadline()
+			if !ok || deadline.After(start.Add(time.Minute+time.Second)) {
+				t.Fatal("request escaped the total timeout")
+			}
+			var body io.Reader
+			if calls == 1 {
+				first = req.Context()
+				body = io.MultiReader(strings.NewReader(`{"success":`), iotest.ErrReader(context.DeadlineExceeded))
+			} else {
+				initialDeadline, _ := first.Deadline()
+				if first.Err() == nil || deadline.Sub(initialDeadline) < 14*time.Second {
+					t.Fatalf("no recovery window: first=%v retry=%v", initialDeadline, deadline)
+				}
+				body = strings.NewReader(`{"success":true,"sources":[]}`)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+		}),
+	}}
+	if _, err := m.fetchManifestSources(cfg); err != nil || calls != 2 {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
 

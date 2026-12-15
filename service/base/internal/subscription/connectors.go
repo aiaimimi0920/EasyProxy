@@ -57,10 +57,11 @@ type connectorRuntimeManager struct {
 }
 
 type connectorInstance struct {
-	spec   connectorSpec
-	cancel context.CancelFunc
-	cmd    *exec.Cmd
-	done   chan error
+	spec    connectorSpec
+	cancel  context.CancelFunc
+	cmd     *exec.Cmd
+	done    chan struct{}
+	waitErr error // written once before done is closed
 }
 
 type connectorSpec struct {

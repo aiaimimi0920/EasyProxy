@@ -7,8 +7,11 @@ import (
 	"easy_proxies/internal/outbound/gatewayroute"
 	poolout "easy_proxies/internal/outbound/pool"
 
+	"github.com/miekg/dns"
+	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/route/rule"
 )
 
 func TestBuildTunGatewayCreatesDualStackUDPAndDNSRuntime(t *testing.T) {
@@ -131,7 +134,7 @@ func TestTunFakeIPDNSStrategyMatchesEnabledFamilies(t *testing.T) {
 			if _, err := configureTunDNS(cfg, dns); err != nil {
 				t.Fatal(err)
 			}
-			if len(dns.Rules) != 2 {
+			if len(dns.Rules) != 3 {
 				t.Fatalf("rules = %d", len(dns.Rules))
 			}
 			if dns.Rules[0].DefaultOptions.RouteOptions.Server != "local" {
@@ -142,6 +145,60 @@ func TestTunFakeIPDNSStrategyMatchesEnabledFamilies(t *testing.T) {
 				t.Fatalf("unexpected fake-IP route: %+v", rule.RouteOptions)
 			}
 		})
+	}
+}
+
+func TestTunFakeIPDNSQueryRouting(t *testing.T) {
+	cfg := tunBuildConfig(true)
+	options, err := buildDNSOptions(cfg.DNS, []string{"node.example"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configureTunDNS(cfg, options); err != nil {
+		t.Fatal(err)
+	}
+	var rules []adapter.DNSRule
+	for _, opt := range options.Rules {
+		r, err := rule.NewDNSRule(t.Context(), nil, opt, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r)
+	}
+	for _, tc := range []struct {
+		inbound, domain string
+		qtype           uint16
+		want            string
+	}{
+		{tunInboundTag, "www.example", dns.TypeA, "easyproxy-fakeip"},
+		{tunInboundTag, "www.example", dns.TypeAAAA, "easyproxy-fakeip"},
+		{tunInboundTag, "1.0.18.198.in-addr.arpa", dns.TypePTR, "reject:default"},
+		{tunInboundTag, "mail.example", dns.TypeMX, "reject:default"},
+		{tunInboundTag, "www.example", dns.TypeHTTPS, "reject:default"},
+		{tunInboundTag, "printer.home.arpa", dns.TypeTXT, "local"},
+		{tunInboundTag, "node.example", dns.TypeA, "local"},
+		{"other", "mail.example", dns.TypeMX, "remote-0"},
+	} {
+		meta := &adapter.InboundContext{Inbound: tc.inbound, Domain: tc.domain, QueryType: tc.qtype}
+		got := options.Final
+		for _, r := range rules {
+			meta.ResetRuleCache()
+			if !r.Match(meta) {
+				continue
+			}
+			switch a := r.Action().(type) {
+			case *rule.RuleActionDNSRoute:
+				got = a.Server
+			case *rule.RuleActionReject:
+				got = "reject:" + a.Method
+			default:
+				t.Fatalf("unexpected action %T", a)
+			}
+			break
+		}
+		if got != tc.want {
+			t.Errorf("%s %s type %d: got %q, want %q", tc.inbound, tc.domain, tc.qtype, got, tc.want)
+		}
 	}
 }
 

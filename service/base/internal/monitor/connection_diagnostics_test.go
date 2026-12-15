@@ -14,6 +14,26 @@ import (
 	"time"
 )
 
+func TestClassifyConnectionErrorRemoteFailures(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("remote: circuit breaker open: connection_timeout for 192.0.2.1:443"), ConnErrorRemoteCircuit},
+		{errors.New("read: remote: circuit breaker open: connection_refused for 192.0.2.1:443"), ConnErrorRemoteCircuit},
+		{errors.New("circuit breaker open: local policy"), ConnErrorOther},
+		{errors.New("remote: dial tcp 192.0.2.1:7680: connect: no route to host"), ConnErrorUnreachable},
+		{errors.New("remote: dial tcp [2001:db8::1]:443: network is unreachable"), ConnErrorUnreachable},
+		{&net.OpError{Op: "dial", Err: syscall.ENETUNREACH}, ConnErrorUnreachable},
+		{syscall.EHOSTUNREACH, ConnErrorUnreachable},
+		{errors.New("remote: dial tcp 192.0.2.1:7680: connect: connection refused"), ConnErrorRefused},
+	} {
+		if got := ClassifyConnectionError(tc.err); got != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
 func TestClassifyConnectionErrorWithSyntheticSocketTimeoutAndRefused(t *testing.T) {
 	// Synthetic local TCP socket read timeout -> io_timeout, not normal cancel.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

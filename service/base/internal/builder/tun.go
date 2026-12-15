@@ -11,6 +11,7 @@ import (
 	"easy_proxies/internal/outbound/pool"
 	"easy_proxies/internal/routerule"
 
+	"github.com/miekg/dns"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
@@ -178,7 +179,13 @@ func configureTunDNS(cfg *config.Config, dnsOptions *option.DNSOptions) (*option
 	dnsOptions.Servers = append(dnsOptions.Servers, option.DNSServerOptions{
 		Type: C.DNSTypeFakeIP, Tag: "easyproxy-fakeip", Options: fakeOptions,
 	})
-	fakeRule := dnsInboundRouteRule(tunInboundTag, "easyproxy-fakeip")
+	fakeRule := tunDNSRule(option.DNSRuleAction{
+		Action:       C.RuleActionTypeRoute,
+		RouteOptions: option.DNSRouteActionOptions{Server: "easyproxy-fakeip"},
+	})
+	fakeRule.DefaultOptions.QueryType = badoption.Listable[option.DNSQueryType]{
+		option.DNSQueryType(dns.TypeA), option.DNSQueryType(dns.TypeAAAA),
+	}
 	// Unsupported address families need an empty DNS answer, not a lookup
 	// against a missing fake-IP range that leaves dual-stack clients waiting.
 	if cfg.Gateway.Tun.IPv4 && !cfg.Gateway.Tun.IPv6 {
@@ -189,6 +196,12 @@ func configureTunDNS(cfg *config.Config, dnsOptions *option.DNSOptions) (*option
 	dnsOptions.Rules = append(dnsOptions.Rules,
 		dnsRouteRule([]string{"local", "lan", "home.arpa"}, "local"),
 		fakeRule,
+		// Fake-IP cannot answer other types. Return REFUSED rather than
+		// timing out or leaking reverse lookups to the default resolver.
+		tunDNSRule(option.DNSRuleAction{
+			Action:        C.RuleActionTypeReject,
+			RejectOptions: option.RejectActionOptions{Method: C.RuleActionRejectMethodDefault},
+		}),
 	)
 	cacheDir := "data"
 	if path := strings.TrimSpace(cfg.DatabasePath); path != "" {
@@ -209,12 +222,12 @@ func dnsRouteRule(suffixes []string, server string) option.DNSRule {
 	}
 }
 
-func dnsInboundRouteRule(inbound, server string) option.DNSRule {
+func tunDNSRule(action option.DNSRuleAction) option.DNSRule {
 	return option.DNSRule{
 		Type: C.RuleTypeDefault,
 		DefaultOptions: option.DefaultDNSRule{
-			RawDefaultDNSRule: option.RawDefaultDNSRule{Inbound: badoption.Listable[string]{inbound}},
-			DNSRuleAction:     option.DNSRuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.DNSRouteActionOptions{Server: server}},
+			RawDefaultDNSRule: option.RawDefaultDNSRule{Inbound: badoption.Listable[string]{tunInboundTag}},
+			DNSRuleAction:     action,
 		},
 	}
 }

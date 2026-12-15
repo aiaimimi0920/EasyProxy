@@ -9,6 +9,7 @@ import (
 
 	"easy_proxies/internal/config"
 	"easy_proxies/internal/geoip"
+	"easy_proxies/internal/monitor"
 	"easy_proxies/internal/outbound/pool"
 	"easy_proxies/internal/outbound/profileselect"
 	"easy_proxies/internal/routerule"
@@ -70,6 +71,7 @@ type routeOutbound struct {
 	profiles        profileselect.Resolver
 	manager         adapter.OutboundManager
 	options         Options
+	monitor         *monitor.Manager
 	engine          *routerule.Engine
 	ctx             context.Context
 	geo             *geoip.Lookup
@@ -138,6 +140,7 @@ func newRoute(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag st
 		Totals:          totalsFrom(ctx),
 		Adapter:         sboutbound.NewAdapter(Type, tag, []string{N.NetworkTCP, N.NetworkUDP}, dependencies),
 		manager:         manager,
+		monitor:         monitor.FromContext(ctx),
 		sharedSelection: pool.SharedSelectionFrom(ctx),
 		options:         options,
 		ctx:             ctx,
@@ -212,6 +215,7 @@ func (r *routeOutbound) DialContext(ctx context.Context, network string, destina
 	if policy == routerule.PolicyDirect {
 		conn, err := r.direct.DialContext(ctx, network, destination)
 		if err != nil {
+			r.observeDirectDialFailure(ctx, network, destination, "gateway_direct_dial", err)
 			return nil, E.Cause(err, "gateway direct")
 		}
 		r.directCount.Add(1)
@@ -232,11 +236,25 @@ func (r *routeOutbound) DialContext(ctx context.Context, network string, destina
 	}
 	conn, err := r.direct.DialContext(ctx, network, destination)
 	if err != nil {
+		r.observeDirectDialFailure(ctx, network, destination, "gateway_direct_fallback_dial", err)
 		return nil, E.Cause(err, "gateway direct fallback")
 	}
 	r.noNodeFallbackCount.Add(1)
 	r.directCount.Add(1)
 	return r.trackConn(network, conn), nil
+}
+
+// sing-box owns the handshake and logs the final error. These counters only
+// observe attempts, so they must not claim that any of those logs were suppressed.
+func (r *routeOutbound) observeDirectDialFailure(ctx context.Context, network string, destination M.Socksaddr, source string, err error) {
+	if r.monitor == nil || network != N.NetworkTCP {
+		return
+	}
+	if monitor.IsNormalCancellation(ctx, err) {
+		r.monitor.RecordConnectionCanceled(source)
+		return
+	}
+	r.monitor.ObserveConnectionFailure(source, "", destination.String(), err, false)
 }
 
 func (r *routeOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {

@@ -308,6 +308,14 @@ Remote manifest sources and fallback sources are runtime-only sources:
 - they do not overwrite the local persistent node store
 - they are rebuilt on each sync cycle
 - fallback sources deactivate automatically after manifest recovery
+- when `source_sync.request_timeout` is at least 30 seconds, the first
+  manifest GET leaves 15 seconds of the total budget for backoff and retries.
+  This includes time spent reading a stalled body. Only timeouts are retried,
+  at most twice; HTTP status and JSON validation failures are not retried.
+- if manifest refresh fails and no local or fallback sources can replace it,
+  the already published nodes and their connector processes stay active. The
+  status still reports the manifest failure; a successful manifest can remove
+  those connectors normally.
 
 ### MiSub Manifest v1
 

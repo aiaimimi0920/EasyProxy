@@ -20,6 +20,8 @@ const (
 	ConnErrorIOTimeout        = "io_timeout"
 	ConnErrorDeadlineExceeded = "deadline_exceeded"
 	ConnErrorRefused          = "dial_refused"
+	ConnErrorUnreachable      = "network_unreachable"
+	ConnErrorRemoteCircuit    = "remote_circuit_open"
 	ConnErrorReset            = "conn_reset"
 	ConnErrorEOF              = "early_eof"
 	ConnErrorUpstreamAuth     = "upstream_auth"
@@ -52,6 +54,9 @@ func ClassifyConnectionError(err error) string {
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return ConnErrorRefused
 	}
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return ConnErrorUnreachable
+	}
 	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return ConnErrorReset
 	}
@@ -66,6 +71,10 @@ func ClassifyConnectionError(err error) string {
 	}
 	lower := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(lower, "remote: circuit breaker open:"):
+		return ConnErrorRemoteCircuit
+	case strings.Contains(lower, "no route to host") || strings.Contains(lower, "network is unreachable"):
+		return ConnErrorUnreachable
 	case strings.Contains(lower, "i/o timeout"):
 		return ConnErrorIOTimeout
 	case strings.Contains(lower, "context deadline exceeded"):

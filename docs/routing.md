@@ -451,6 +451,19 @@ TCP/UDP/DNS readiness, listener state, legacy transparent connection counters,
 and the last lifecycle error. The endpoint is protected by the existing
 management authentication.
 
+The authenticated `GET /api/debug` endpoint also counts native TUN TCP
+direct-dial failures. In `connection_diagnostics.by_source`,
+`gateway_direct_dial` means a DIRECT decision and
+`gateway_direct_fallback_dial` means direct fallback after a PROXY decision.
+These are dial attempts, not unique client connections; `top_targets` is the
+shared destination summary. This diagnostic does not change routing or
+suppress sing-box's connection errors.
+
+In `connection_diagnostics.by_category`, `remote_circuit_open` identifies an
+explicit circuit-breaker response from the peer, not a local node blacklist.
+`network_unreachable` covers unreachable hosts and networks. Neither category
+changes the routing or node health thresholds.
+
 ### Docker/NAS Example
 
     services:
@@ -486,8 +499,12 @@ Never delete another application's nftables table or policy rule by hand.
 ### Capability Boundary
 
 TUN mode handles IPv4/IPv6 TCP and UDP, including QUIC/HTTP3, and intercepts
-trusted-client TCP/UDP port 53 when `dns_hijack` is enabled. Fake-IP domain
-association is persisted under the EasyProxy data directory. ICMP, ESP, GRE,
+trusted-client TCP/UDP port 53 when `dns_hijack` is enabled. In Fake-IP mode,
+node endpoint and local suffix rules still take precedence. Remaining TUN
+A/AAAA queries use Fake-IP; other types (including PTR and MX) get an
+immediate REFUSED response instead of timing out or falling through to the
+remote resolver. Fake-IP domain association is persisted under the EasyProxy
+data directory. ICMP, ESP, GRE,
 and other non-TCP/UDP protocols remain DIRECT/bypassed rather than externally
 proxied. DoH/DoT are ordinary encrypted TUN flows; certificate-pinned clients
 may not provide a recoverable domain, so IP/GeoIP/final rules still apply.

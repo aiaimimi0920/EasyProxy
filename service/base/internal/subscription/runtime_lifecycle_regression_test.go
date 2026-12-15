@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,49 +64,48 @@ func TestRefreshNowObservesCompletionBeforeWaitStarts(t *testing.T) {
 	}
 }
 
-type capturedConnectorLogger struct{ lines []string }
+type capturedConnectorLogger struct {
+	mu    sync.Mutex
+	lines []string
+}
 
 func (l *capturedConnectorLogger) Infof(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.lines = append(l.lines, fmt.Sprintf(format, args...))
 }
 func (l *capturedConnectorLogger) Warnf(format string, args ...any)  { l.Infof(format, args...) }
 func (l *capturedConnectorLogger) Errorf(format string, args ...any) { l.Infof(format, args...) }
 
-func TestConnectorLogsDrainOversizedLineAndContinue(t *testing.T) {
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
+func TestConnectorLogsDrainChildOutputBeforeExit(t *testing.T) {
+	const childEnv = "EASYPROXY_TEST_CONNECTOR_LOG_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		_, _ = io.WriteString(os.Stdout, strings.Repeat("x", 256*1024)+"\nafter-long-line\nstdout-tail")
+		_, _ = io.WriteString(os.Stderr, "stderr-tail")
+		os.Exit(0)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConnectorLogsDrainChildOutputBeforeExit$")
+	cmd.Env = append(os.Environ(), childEnv+"=1")
 	logger := &capturedConnectorLogger{}
 	m := &connectorRuntimeManager{logger: logger}
-	writeDone := make(chan error, 1)
-	readDone := make(chan struct{})
-	go func() {
-		_, err := io.WriteString(writer, strings.Repeat("x", 256*1024)+"\nafter-long-line\nfinal-no-newline")
-		writer.Close()
-		writeDone <- err
-	}()
-	go func() {
-		m.pipeLogs("test", "stdout", reader)
-		close(readDone)
-	}()
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("connector output stopped draining after an oversized line")
+	flush := m.attachConnectorLogs(cmd, "test")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-readDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("log reader did not finish")
-	}
+	flush()
 	output := strings.Join(logger.lines, "\n")
-	if !strings.Contains(output, "after-long-line") || !strings.Contains(output, "final-no-newline") {
-		t.Fatal("normal lines after oversized output were lost")
+	for _, line := range []string{
+		"[connector:test:stdout] after-long-line",
+		"[connector:test:stdout] stdout-tail",
+		"[connector:test:stderr] stderr-tail",
+	} {
+		if !strings.Contains(output, line) {
+			t.Errorf("missing child output %q", line)
+		}
 	}
-	if !strings.Contains(output, "truncated") || len(output) > 66*1024 {
+	if strings.Count(output, " [truncated]") != 1 || strings.Contains(output, "log read failed") || len(output) > 66*1024 {
 		t.Fatal("oversized line was not reported with bounded output")
 	}
 }

@@ -120,10 +120,6 @@ func (m *Manager) buildActiveSourceSnapshot() (activeSourceSnapshot, error) {
 		return snapshot, nil
 	}
 
-	connectorProxySources, connectorErr := m.reconcileConnectorSources(cfg, localConnectorSources)
-	if connectorErr != nil {
-		m.logger.Warnf("connector reconcile failed: %v", connectorErr)
-	}
 	fallbackSources := make([]RuntimeSource, 0, len(cfg.SourceSync.FallbackSubscriptions))
 	for idx, subURL := range cfg.SourceSync.FallbackSubscriptions {
 		normalized := normalizeRuntimeSource(RuntimeSource{
@@ -140,18 +136,28 @@ func (m *Manager) buildActiveSourceSnapshot() (activeSourceSnapshot, error) {
 	}
 
 	snapshot.SubscriptionSources = dedupeSourcesWithPrecedence(localSubscriptionSources, fallbackSources)
-	snapshot.EphemeralProxySources = dedupeSourcesWithPrecedence(connectorProxySources)
 	snapshot.FallbackActive = len(fallbackSources) > 0
 	snapshot.FallbackSourceCount = len(fallbackSources)
+	if len(snapshot.SubscriptionSources) == 0 && snapshot.LocalSourceCount == 0 {
+		// The failed refresh will leave the old nodes published. Keep their
+		// connector processes and last active counts instead of reconciling
+		// them against an empty replacement that cannot be published.
+		m.mu.Lock()
+		m.recordManifestFailureLocked(cfg, err)
+		m.mu.Unlock()
+		return snapshot, err
+	}
+
+	connectorProxySources, connectorErr := m.reconcileConnectorSources(cfg, localConnectorSources)
+	if connectorErr != nil {
+		m.logger.Warnf("connector reconcile failed: %v", connectorErr)
+	}
+	snapshot.EphemeralProxySources = dedupeSourcesWithPrecedence(connectorProxySources)
 	snapshot.ConnectorSourceCount = len(localConnectorSources)
 	snapshot.ConnectorInstanceCount = len(connectorProxySources)
 
 	m.mu.Lock()
-	m.sourceSyncStatus.Enabled = true
-	m.sourceSyncStatus.ManifestURL = strings.TrimSpace(cfg.SourceSync.ManifestURL)
-	m.sourceSyncStatus.ManifestHealthy = false
-	m.sourceSyncStatus.LastSync = time.Now()
-	m.sourceSyncStatus.LastError = err.Error()
+	m.recordManifestFailureLocked(cfg, err)
 	m.sourceSyncStatus.ConnectorWarning = connectorWarning(connectorErr)
 	m.sourceSyncStatus.FallbackActive = snapshot.FallbackActive
 	m.sourceSyncStatus.LocalSourceCount = snapshot.LocalSourceCount
@@ -161,10 +167,15 @@ func (m *Manager) buildActiveSourceSnapshot() (activeSourceSnapshot, error) {
 	m.sourceSyncStatus.ConnectorInstanceCount = snapshot.ConnectorInstanceCount
 	m.mu.Unlock()
 
-	if len(snapshot.SubscriptionSources) == 0 && snapshot.LocalSourceCount == 0 {
-		return snapshot, err
-	}
 	return snapshot, nil
+}
+
+func (m *Manager) recordManifestFailureLocked(cfg *config.Config, err error) {
+	m.sourceSyncStatus.Enabled = true
+	m.sourceSyncStatus.ManifestURL = strings.TrimSpace(cfg.SourceSync.ManifestURL)
+	m.sourceSyncStatus.ManifestHealthy = false
+	m.sourceSyncStatus.LastSync = time.Now()
+	m.sourceSyncStatus.LastError = err.Error()
 }
 
 // Never send remote response text, credential-bearing URLs or raw connector
@@ -265,7 +276,7 @@ func (m *Manager) fetchManifestSources(cfg *config.Config) ([]RuntimeSource, err
 	// Retry only transient timeouts, within the existing request budget. A
 	// manifest-only deployment must not restart on one failed TLS handshake.
 	for attempt := 0; ; attempt++ {
-		sources, err := m.fetchManifestSourcesOnce(ctx, cfg)
+		sources, err := m.fetchManifestSourcesOnce(ctx, cfg, attempt == 0)
 		var timeoutErr net.Error
 		if err == nil || attempt >= 2 || ctx.Err() != nil || !errors.As(err, &timeoutErr) || !timeoutErr.Timeout() {
 			return sources, err
@@ -282,7 +293,15 @@ func (m *Manager) fetchManifestSources(cfg *config.Config) ([]RuntimeSource, err
 }
 
 // Keep each response lifetime inside one attempt, including body decoding.
-func (m *Manager) fetchManifestSourcesOnce(ctx context.Context, cfg *config.Config) ([]RuntimeSource, error) {
+func (m *Manager) fetchManifestSourcesOnce(ctx context.Context, cfg *config.Config, firstAttempt bool) ([]RuntimeSource, error) {
+	// ResponseHeaderTimeout does not cover stalled bodies. On long budgets
+	// leave one normal request window (including backoff) for recovery.
+	const reserve = 15 * time.Second
+	if firstAttempt && cfg.SourceSync.RequestTimeout >= 2*reserve {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.SourceSync.RequestTimeout-reserve)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.SourceSync.ManifestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create manifest request: %w", err)

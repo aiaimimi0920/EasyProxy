@@ -1,17 +1,14 @@
 package subscription
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -19,17 +16,7 @@ func (m *connectorRuntimeManager) startInstance(spec connectorSpec, startupTimeo
 	ctx, cancel := context.WithCancel(m.ctx)
 	cmd := exec.CommandContext(ctx, spec.BinaryPath, spec.Args...)
 	cmd.Dir = spec.WorkingDir
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("stderr pipe: %w", err)
-	}
+	flushLogs := m.attachConnectorLogs(cmd, spec.DisplayName)
 
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -40,17 +27,17 @@ func (m *connectorRuntimeManager) startInstance(spec connectorSpec, startupTimeo
 		spec:   spec,
 		cancel: cancel,
 		cmd:    cmd,
-		done:   make(chan error, 1),
+		done:   make(chan struct{}),
 	}
 
-	go m.pipeLogs(spec.DisplayName, "stdout", stdout)
-	go m.pipeLogs(spec.DisplayName, "stderr", stderr)
 	go func() {
-		instance.done <- cmd.Wait()
+		err := cmd.Wait()
+		flushLogs()
+		instance.waitErr = err
 		close(instance.done)
 	}()
 
-	if err := waitForConnectorListen(spec.ListenAddr, startupTimeout); err != nil {
+	if err := instance.waitForListen(ctx, startupTimeout); err != nil {
 		_ = m.stopInstance(instance)
 		return nil, err
 	}
@@ -70,8 +57,8 @@ func (m *connectorRuntimeManager) stopInstance(instance *connectorInstance) erro
 	}
 
 	select {
-	case err := <-instance.done:
-		if err != nil && !errors.Is(err, context.Canceled) && !isKilledProcessError(err) {
+	case <-instance.done:
+		if err := instance.waitErr; err != nil && !errors.Is(err, context.Canceled) && !isKilledProcessError(err) {
 			return err
 		}
 	case <-time.After(2 * time.Second):
@@ -94,46 +81,41 @@ func (i *connectorInstance) isRunning() bool {
 	}
 }
 
-func (m *connectorRuntimeManager) pipeLogs(name string, stream string, reader interface{ Read([]byte) (int, error) }) {
-	// Bound memory and output per line, but keep draining oversized records so
-	// a verbose helper cannot block forever on its stdout/stderr pipe.
-	buffer := bufio.NewReaderSize(reader, 64*1024)
-	discarding := false
-	for {
-		chunk, err := buffer.ReadSlice('\n')
-		if !discarding {
-			line := strings.TrimSpace(string(chunk))
-			if errors.Is(err, bufio.ErrBufferFull) {
-				line += " [truncated]"
-			}
-			if line != "" {
-				m.logger.Infof("[connector:%s:%s] %s", name, stream, line)
-			}
-		}
-		discarding = errors.Is(err, bufio.ErrBufferFull)
-		if err != nil && !discarding {
-			if !errors.Is(err, io.EOF) {
-				m.logger.Warnf("[connector:%s:%s] log read failed: %v", name, stream, err)
-			}
-			return
-		}
-	}
-}
-
-func waitForConnectorListen(addr string, timeout time.Duration) error {
+func (i *connectorInstance) waitForListen(parent context.Context, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		conn, err := dialer.DialContext(ctx, "tcp", i.spec.ListenAddr)
 		if err == nil {
 			_ = conn.Close()
-			return nil
+			if ctx.Err() == nil && i.isRunning() {
+				return nil
+			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-i.done:
+			if err := parent.Err(); err != nil {
+				return fmt.Errorf("wait for connector on %s: %w", i.spec.ListenAddr, err)
+			}
+			if i.waitErr == nil {
+				return fmt.Errorf("connector exited before listening on %s", i.spec.ListenAddr)
+			}
+			return fmt.Errorf("connector exited before listening on %s: %w", i.spec.ListenAddr, i.waitErr)
+		case <-ctx.Done():
+			if err := parent.Err(); err != nil {
+				return fmt.Errorf("wait for connector on %s: %w", i.spec.ListenAddr, err)
+			}
+			return fmt.Errorf("connector listen timeout on %s: %w", i.spec.ListenAddr, ctx.Err())
+		case <-ticker.C:
+		}
 	}
-	return fmt.Errorf("connector listen timeout on %s", addr)
 }
 
 func resolveConnectorBinary(configuredPath string) (string, error) {
