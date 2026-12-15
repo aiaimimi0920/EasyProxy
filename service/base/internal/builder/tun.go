@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"easy_proxies/internal/config"
@@ -183,9 +184,6 @@ func configureTunDNS(cfg *config.Config, dnsOptions *option.DNSOptions) (*option
 		Action:       C.RuleActionTypeRoute,
 		RouteOptions: option.DNSRouteActionOptions{Server: "easyproxy-fakeip"},
 	})
-	fakeRule.DefaultOptions.QueryType = badoption.Listable[option.DNSQueryType]{
-		option.DNSQueryType(dns.TypeA), option.DNSQueryType(dns.TypeAAAA),
-	}
 	// Unsupported address families need an empty DNS answer, not a lookup
 	// against a missing fake-IP range that leaves dual-stack clients waiting.
 	if cfg.Gateway.Tun.IPv4 && !cfg.Gateway.Tun.IPv6 {
@@ -195,13 +193,8 @@ func configureTunDNS(cfg *config.Config, dnsOptions *option.DNSOptions) (*option
 	}
 	dnsOptions.Rules = append(dnsOptions.Rules,
 		dnsRouteRule([]string{"local", "lan", "home.arpa"}, "local"),
+		tunNonAddressDNSRule(),
 		fakeRule,
-		// Fake-IP cannot answer other types. Return REFUSED rather than
-		// timing out or leaking reverse lookups to the default resolver.
-		tunDNSRule(option.DNSRuleAction{
-			Action:        C.RuleActionTypeReject,
-			RejectOptions: option.RejectActionOptions{Method: C.RuleActionRejectMethodDefault},
-		}),
 	)
 	cacheDir := "data"
 	if path := strings.TrimSpace(cfg.DatabasePath); path != "" {
@@ -220,6 +213,24 @@ func dnsRouteRule(suffixes []string, server string) option.DNSRule {
 			DNSRuleAction:     option.DNSRuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.DNSRouteActionOptions{Server: server}},
 		},
 	}
+}
+
+func tunNonAddressDNSRule() option.DNSRule {
+	// Internal Lookup inherits the TUN inbound but has no wire query type.
+	// It skips Fake-IP to resolve the real destination, so an inbound-only
+	// reject would break direct connections. Match known wire types instead;
+	// unknown types stay on Fake-IP rather than leaking to a remote resolver.
+	r := tunDNSRule(option.DNSRuleAction{
+		Action:        C.RuleActionTypeReject,
+		RejectOptions: option.RejectActionOptions{Method: C.RuleActionRejectMethodDefault},
+	})
+	for typ := range dns.TypeToString {
+		if typ != 0 && typ != dns.TypeA && typ != dns.TypeAAAA {
+			r.DefaultOptions.QueryType = append(r.DefaultOptions.QueryType, option.DNSQueryType(typ))
+		}
+	}
+	slices.Sort(r.DefaultOptions.QueryType)
+	return r
 }
 
 func tunDNSRule(action option.DNSRuleAction) option.DNSRule {

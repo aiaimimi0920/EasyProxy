@@ -501,9 +501,11 @@ Never delete another application's nftables table or policy rule by hand.
 TUN mode handles IPv4/IPv6 TCP and UDP, including QUIC/HTTP3, and intercepts
 trusted-client TCP/UDP port 53 when `dns_hijack` is enabled. In Fake-IP mode,
 node endpoint and local suffix rules still take precedence. Remaining TUN
-A/AAAA queries use Fake-IP; other types (including PTR and MX) get an
+A/AAAA queries use Fake-IP; other known types (including PTR and MX) get an
 immediate REFUSED response instead of timing out or falling through to the
-remote resolver. Fake-IP domain association is persisted under the EasyProxy
+remote resolver. This does not reject the gateway's internal address lookup
+when connecting to a Fake-IP destination. Unknown private types stay on
+Fake-IP rather than being forwarded. Fake-IP domain association is persisted under the EasyProxy
 data directory. ICMP, ESP, GRE,
 and other non-TCP/UDP protocols remain DIRECT/bypassed rather than externally
 proxied. DoH/DoT are ordinary encrypted TUN flows; certificate-pinned clients

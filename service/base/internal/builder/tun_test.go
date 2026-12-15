@@ -140,7 +140,7 @@ func TestTunFakeIPDNSStrategyMatchesEnabledFamilies(t *testing.T) {
 			if dns.Rules[0].DefaultOptions.RouteOptions.Server != "local" {
 				t.Fatal("local DNS precedence changed")
 			}
-			rule := dns.Rules[1].DefaultOptions
+			rule := dns.Rules[2].DefaultOptions
 			if rule.RouteOptions.Server != "easyproxy-fakeip" || rule.RouteOptions.Strategy != tc.strategy {
 				t.Fatalf("unexpected fake-IP route: %+v", rule.RouteOptions)
 			}
@@ -172,6 +172,8 @@ func TestTunFakeIPDNSQueryRouting(t *testing.T) {
 	}{
 		{tunInboundTag, "www.example", dns.TypeA, "easyproxy-fakeip"},
 		{tunInboundTag, "www.example", dns.TypeAAAA, "easyproxy-fakeip"},
+		{tunInboundTag, "www.example", 0, "remote-0"},             // internal Lookup, not a DNS packet
+		{tunInboundTag, "www.example", 65401, "easyproxy-fakeip"}, // no upstream leak for private types
 		{tunInboundTag, "1.0.18.198.in-addr.arpa", dns.TypePTR, "reject:default"},
 		{tunInboundTag, "mail.example", dns.TypeMX, "reject:default"},
 		{tunInboundTag, "www.example", dns.TypeHTTPS, "reject:default"},
@@ -188,6 +190,9 @@ func TestTunFakeIPDNSQueryRouting(t *testing.T) {
 			}
 			switch a := r.Action().(type) {
 			case *rule.RuleActionDNSRoute:
+				if tc.qtype == 0 && a.Server == "easyproxy-fakeip" {
+					continue // sing-box Lookup skips Fake-IP even when the inbound matches
+				}
 				got = a.Server
 			case *rule.RuleActionReject:
 				got = "reject:" + a.Method

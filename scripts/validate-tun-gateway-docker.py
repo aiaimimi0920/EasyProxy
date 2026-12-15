@@ -297,6 +297,9 @@ def write_fixtures(work: Path, client_ipv4_cidr: str, client_ipv6_cidr: str) -> 
                     conn.sendto(packet, ("1.1.1.1", 53)); data, _ = conn.recvfrom(4096)
                 except TimeoutError: last = f"attempt={attempt + 1} timeout"; continue
                 rid, flags, _, answers, _, _ = struct.unpack("!HHHHHH", data[:12])
+                if qtype in (12, 15) and rid == txid and flags & 0x8000:
+                    assert flags & 0xF == 5 and answers == 0, (qtype, flags, answers)
+                    return
                 if rid != txid or not flags & 0x8000 or answers == 0:
                     last = f"attempt={attempt + 1} id={rid:#x} rcode={flags & 0xF} answers={answers}"
                     time.sleep(0.5)
@@ -336,6 +339,8 @@ def write_fixtures(work: Path, client_ipv4_cidr: str, client_ipv6_cidr: str) -> 
         try:
             ipv4_answer = dns_query(1, dns_ipv4); assert ipv4_answer in ipaddress.ip_network("198.18.0.0/16"); print("PASS dns-a", ipv4_answer)
             ipv6_answer = dns_query(28, dns_aaaa); assert ipv6_answer in ipaddress.ip_network("fc00::/18"); print("PASS dns-aaaa", ipv6_answer)
+            dns_query(12, dns_ipv4); print("PASS dns-ptr-refused")
+            dns_query(15, dns_ipv4); print("PASS dns-mx-refused")
         finally:
             dns_ipv4.close(); dns_aaaa.close()
         fake_ip_http(ipv4_answer, socket.AF_INET); print("PASS fake-ipv4-connect")
