@@ -258,6 +258,9 @@ func (p *poolOutbound) memberProbeProxyAddress(member *memberState) string {
 }
 
 func (p *poolOutbound) runProbeTargetsForMember(ctx context.Context, member *memberState, targets []monitor.ProbeTargetSpec) (time.Duration, error) {
+	if member != nil {
+		targets = filterProbeTargetsForMember(p.options.Metadata[member.tag], targets)
+	}
 	if member != nil && member.outbound != nil {
 		return p.runProbeTargets(ctx, member.outbound, targets)
 	}

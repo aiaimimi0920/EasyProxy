@@ -107,15 +107,16 @@ func Build(cfg *config.Config) (option.Options, error) {
 		}
 		traits := describeNodeRoutingTraits(node.URI)
 		meta := poolout.MemberMeta{
-			Name:           node.Name,
-			URI:            node.URI,
-			Mode:           cfg.Mode,
-			SourceKind:     node.SourceKind,
-			SourceName:     node.SourceName,
-			SourceRef:      node.SourceRef,
-			ProtocolFamily: traits.ProtocolFamily,
-			NodeMode:       traits.NodeMode,
-			DomainFamily:   traits.DomainFamily,
+			Name:                 node.Name,
+			URI:                  node.URI,
+			Mode:                 cfg.Mode,
+			SourceKind:           node.SourceKind,
+			SourceName:           node.SourceName,
+			SourceRef:            node.SourceRef,
+			ProtocolFamily:       traits.ProtocolFamily,
+			NodeMode:             traits.NodeMode,
+			DomainFamily:         traits.DomainFamily,
+			CloudflareRestricted: node.CloudflareRestricted,
 		}
 		// For multi-port and hybrid modes, use per-node port
 		if cfg.Mode == "multi-port" || cfg.Mode == "hybrid" {
@@ -126,8 +127,13 @@ func Build(cfg *config.Config) (option.Options, error) {
 			meta.Port = cfg.Listener.Port
 		}
 
-		// GeoIP lookup for region classification
-		if geoLookup != nil && geoLookup.IsEnabled() {
+		// GeoIP lookup for region classification (explicit URnetwork country hints take precedence over shared ingress IPs)
+		if hintInfo, ok := geoip.RegionFromURNetworkHint(node.Name, node.URI); ok {
+			meta.Region = hintInfo.Code
+			meta.Country = hintInfo.Country
+			meta.CountryISO = hintInfo.ISOCode
+			regionMembers[hintInfo.Code] = append(regionMembers[hintInfo.Code], tag)
+		} else if geoLookup != nil && geoLookup.IsEnabled() {
 			regionInfo := nodeRegions[nodeIndex]
 			meta.Region = regionInfo.Code
 			meta.Country = regionInfo.Country

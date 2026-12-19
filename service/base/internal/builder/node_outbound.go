@@ -12,6 +12,11 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
+// BuildNodeOutbound constructs a standalone sing-box outbound option for one node URI.
+func BuildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound, error) {
+	return buildNodeOutbound(tag, rawURI, skipCertVerify)
+}
+
 func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound, error) {
 	parsed, err := url.Parse(rawURI)
 	if err != nil {

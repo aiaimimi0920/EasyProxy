@@ -39,7 +39,7 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 			}
 			break
 		}
-		member, err := p.pickMember(network, excluded, directive)
+		member, err := p.pickMemberForDestination(network, excluded, directive, destination)
 		if err != nil {
 			break
 		}
@@ -55,6 +55,7 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 		}
 
 		p.incActive(member)
+		attemptStart := time.Now()
 		attemptCtx, attemptCancel := selectionAttemptContext(outboundCtx, directive)
 		conn, err := member.outbound.DialContext(attemptCtx, network, destination)
 		if err == nil && hasSelectionTiers(directive) {
@@ -70,6 +71,8 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 			}
 		}
 		if err != nil {
+			attemptElapsed := time.Since(attemptStart)
+			fullWindowTimedOut := didAttemptTimeoutOnFullWindow(attemptCtx, attemptElapsed)
 			attemptCancel()
 			p.decActive(member)
 			if monitor.IsNormalCancellation(parentCtx, err) {
@@ -79,7 +82,11 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 				return nil, parentCtx.Err()
 			}
 			if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
-				p.observeDialBudgetExceeded(member, dst, ctx.Err())
+				if fullWindowTimedOut {
+					p.recordFailureWithSource(member, network, err, dst, "pool_dial")
+				} else {
+					p.observeDialBudgetExceeded(member, dst, ctx.Err())
+				}
 				return nil, ctx.Err()
 			}
 			p.recordFailureWithSource(member, network, err, dst, "pool_dial")
@@ -135,7 +142,7 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 			}
 			break
 		}
-		member, err := p.pickMember(N.NetworkUDP, excluded, directive)
+		member, err := p.pickMemberForDestination(N.NetworkUDP, excluded, directive, destination)
 		if err != nil {
 			break
 		}
@@ -151,6 +158,7 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 		}
 
 		p.incActive(member)
+		attemptStart := time.Now()
 		attemptCtx, attemptCancel := selectionAttemptContext(outboundCtx, directive)
 		conn, err := member.outbound.ListenPacket(attemptCtx, destination)
 		if err == nil && hasSelectionTiers(directive) {
@@ -163,6 +171,8 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 			}
 		}
 		if err != nil {
+			attemptElapsed := time.Since(attemptStart)
+			fullWindowTimedOut := didAttemptTimeoutOnFullWindow(attemptCtx, attemptElapsed)
 			attemptCancel()
 			p.decActive(member)
 			if monitor.IsNormalCancellation(parentCtx, err) {
@@ -172,7 +182,11 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 				return nil, parentCtx.Err()
 			}
 			if hasSelectionTiers(directive) && ctx.Err() == context.DeadlineExceeded {
-				p.observeDialBudgetExceeded(member, dst, ctx.Err())
+				if fullWindowTimedOut {
+					p.recordFailureWithSource(member, N.NetworkUDP, err, dst, "pool_dial")
+				} else {
+					p.observeDialBudgetExceeded(member, dst, ctx.Err())
+				}
 				return nil, ctx.Err()
 			}
 			p.recordFailureWithSource(member, N.NetworkUDP, err, dst, "pool_dial")
@@ -207,6 +221,7 @@ const (
 	selectionTierAttempts   = 2
 	selectionDialTimeout    = 30 * time.Second
 	selectionAttemptTimeout = 5 * time.Second
+	minPenaltyAttemptBudget = 3 * time.Second
 )
 
 func (p *poolOutbound) selectionDialBudget(ctx context.Context) (context.Context, *SelectionDirective, int, context.CancelFunc) {

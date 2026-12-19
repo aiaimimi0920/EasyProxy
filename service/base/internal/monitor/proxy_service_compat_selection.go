@@ -147,6 +147,17 @@ func (s *Server) resolveProxyCompatCandidate(r *http.Request, request proxyCompa
 		}
 		eligible = append(eligible, candidate)
 	}
+	if proxyCompatPrefersNonCloudflareRestricted(serviceKey, stage, request.HostID) {
+		unrestricted := make([]proxyCompatCandidate, 0, len(eligible))
+		for _, candidate := range eligible {
+			if !candidate.Snapshot.CloudflareRestricted {
+				unrestricted = append(unrestricted, candidate)
+			}
+		}
+		if len(unrestricted) > 0 {
+			eligible = unrestricted
+		}
+	}
 	if len(eligible) == 0 {
 		if proxyCompatRequiresStrictDegradedServiceCooldown(serviceKey, stage) {
 			return proxyCompatCandidate{}, runtimeCfg, fmt.Errorf(
@@ -351,6 +362,16 @@ func normalizeCompatLatency(value int64) int64 {
 		return 1<<62 - 1
 	}
 	return value
+}
+
+func proxyCompatPrefersNonCloudflareRestricted(serviceKey, stage, hostID string) bool {
+	combined := strings.ToLower(serviceKey + " " + stage + " " + hostID)
+	for _, token := range []string{"openai", "chatgpt", "codex", "claude", "anthropic", "cloudflare"} {
+		if strings.Contains(combined, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeCompatEndpointHost(candidate string, fallback string) string {

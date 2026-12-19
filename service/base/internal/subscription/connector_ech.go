@@ -56,8 +56,9 @@ func buildECHWorkerConnectorSpec(cfg *config.Config, source RuntimeSource, index
 	}, "|")
 
 	args := []string{"-f", serverAddr}
+	var env []string
 	if echCfg.AccessToken != "" {
-		args = append(args, "-token", echCfg.AccessToken)
+		env = append(env, "ECH_TOKEN="+echCfg.AccessToken)
 	}
 	if echCfg.ProxyIP != "" {
 		args = append(args, "-pyip", echCfg.ProxyIP)
@@ -73,14 +74,16 @@ func buildECHWorkerConnectorSpec(cfg *config.Config, source RuntimeSource, index
 	}
 
 	return connectorSpec{
-		Key:           key,
-		Fingerprint:   fingerprint,
-		DisplayName:   displayName,
-		LocalProtocol: echCfg.LocalProtocol,
-		ListenHost:    strings.TrimSpace(cfg.SourceSync.ConnectorRuntime.ListenHost),
-		BinaryPath:    binaryPath,
-		WorkingDir:    workingDir,
-		Args:          args,
+		Key:                  key,
+		Fingerprint:          fingerprint,
+		DisplayName:          displayName,
+		LocalProtocol:        echCfg.LocalProtocol,
+		ListenHost:           strings.TrimSpace(cfg.SourceSync.ConnectorRuntime.ListenHost),
+		BinaryPath:           binaryPath,
+		WorkingDir:           workingDir,
+		Args:                 args,
+		Env:                  env,
+		CloudflareRestricted: echCfg.ProxyIP == "",
 	}, nil
 }
 

@@ -80,7 +80,13 @@ func RunWithContext(ctx context.Context, cfg *config.Config) error {
 	}
 
 	// ── 4. Bootstrap runtime-only sources before initial startup ──
-	subMgr := subscription.New(cfg, nil, subscription.WithStore(dataStore))
+	logLevel := newAppLogLevelTracker(cfg.LogLevel)
+	subMgr := subscription.New(
+		cfg,
+		nil,
+		subscription.WithStore(dataStore),
+		subscription.WithLogger(appComponentLogger{prefix: "subscription", level: logLevel}),
+	)
 	defer subMgr.Stop()
 
 	if shouldBootstrapRuntimeSources(cfg) {
@@ -96,7 +102,13 @@ func RunWithContext(ctx context.Context, cfg *config.Config) error {
 	defer profileMgr.Close()
 
 	// ── 5. Create and start BoxManager ──
-	boxMgr := boxmgr.New(cfg, monitorCfg, boxmgr.WithStore(dataStore), boxmgr.WithProfiles(profileMgr))
+	boxMgr := boxmgr.New(
+		cfg,
+		monitorCfg,
+		boxmgr.WithStore(dataStore),
+		boxmgr.WithProfiles(profileMgr),
+		boxmgr.WithLogger(appComponentLogger{prefix: "boxmgr", level: logLevel}),
+	)
 	if bootstrapped := subMgr.BootstrappedEphemeralNodes(); len(bootstrapped) > 0 {
 		boxMgr.SetEphemeralNodes(bootstrapped)
 	} else {
@@ -122,6 +134,7 @@ func RunWithContext(ctx context.Context, cfg *config.Config) error {
 	// box manager, but keep the actual background loop start until after the
 	// initial sing-box instance is running.
 	subMgr.SetBoxManager(boxMgr)
+	boxMgr.AddConfigListener(&appLogLevelSync{level: logLevel})
 	boxMgr.AddConfigListener(profileMgr)
 	boxMgr.AddConfigListener(subMgr)
 

@@ -51,8 +51,22 @@ func (w *connectorLogWriter) flush() {
 		line += " [truncated]"
 	}
 	if line != "" {
-		w.logger.Infof("[connector:%s:%s] %s", w.name, w.stream, line)
+		if isConnectorWarningLine(line) {
+			w.logger.Warnf("[connector:%s:%s] %s", w.name, w.stream, line)
+		} else {
+			w.logger.Infof("[connector:%s:%s] %s", w.name, w.stream, line)
+		}
 	}
 	w.line = w.line[:0]
 	w.truncated = false
+}
+
+func isConnectorWarningLine(line string) bool {
+	lower := strings.ToLower(line)
+	for _, token := range []string{"error", "warn", "fatal", "panic", "失败", "错误", "拒绝", "超时"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }

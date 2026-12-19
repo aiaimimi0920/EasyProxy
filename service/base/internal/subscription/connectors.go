@@ -65,17 +65,19 @@ type connectorInstance struct {
 }
 
 type connectorSpec struct {
-	Key           string
-	Fingerprint   string
-	DisplayName   string
-	LocalProtocol string
-	ListenHost    string
-	ListenPort    uint16
-	ListenAddr    string
-	LocalURI      string
-	BinaryPath    string
-	WorkingDir    string
-	Args          []string
+	Key                  string
+	Fingerprint          string
+	DisplayName          string
+	LocalProtocol        string
+	ListenHost           string
+	ListenPort           uint16
+	ListenAddr           string
+	LocalURI             string
+	BinaryPath           string
+	WorkingDir           string
+	Args                 []string
+	Env                  []string
+	CloudflareRestricted bool
 }
 
 type echWorkerConnectorConfig struct {
@@ -230,8 +232,9 @@ func (m *connectorRuntimeManager) Reconcile(cfg *config.Config, sources []Runtim
 			Input:  spec.LocalURI,
 			Origin: "manifest",
 			Options: map[string]any{
-				"connector_key":  spec.Key,
-				"connector_type": connectorTypeECHWorker,
+				"connector_key":         spec.Key,
+				"connector_type":        connectorTypeECHWorker,
+				"cloudflare_restricted": spec.CloudflareRestricted,
 			},
 		})
 	}

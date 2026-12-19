@@ -9,10 +9,15 @@ import (
 
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
 func (p *poolOutbound) pickMember(network string, excluded map[string]struct{}, directive *SelectionDirective) (*memberState, error) {
+	return p.pickMemberForDestination(network, excluded, directive, M.Socksaddr{})
+}
+
+func (p *poolOutbound) pickMemberForDestination(network string, excluded map[string]struct{}, directive *SelectionDirective, destination M.Socksaddr) (*memberState, error) {
 	now := time.Now()
 	candidates := p.getCandidateBuffer()
 	sourceStates := p.sourceSelectionStates()
@@ -45,6 +50,21 @@ func (p *poolOutbound) pickMember(network string, excluded map[string]struct{}, 
 	if len(candidates) == 0 {
 		p.putCandidateBuffer(candidates)
 		return nil, E.New("no healthy proxy available")
+	}
+
+	if (directive == nil || directive.RequiredTag == "") && isCloudflareRestrictedDestination(destination) {
+		unrestricted := p.getCandidateBuffer()
+		for _, member := range candidates {
+			if !p.options.Metadata[member.tag].CloudflareRestricted {
+				unrestricted = append(unrestricted, member)
+			}
+		}
+		if len(unrestricted) > 0 {
+			p.putCandidateBuffer(candidates)
+			candidates = unrestricted
+		} else {
+			p.putCandidateBuffer(unrestricted)
+		}
 	}
 
 	member := p.selectTieredMember(candidates, sourceStates, secondaryStates, directive)

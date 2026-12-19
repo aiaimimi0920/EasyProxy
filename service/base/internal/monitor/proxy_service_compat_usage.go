@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const maxRetainedInactiveCompatLeases = 512
+
 func (state *proxyCompatState) storeLease(leaseState *proxyCompatLeaseState) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -14,6 +16,7 @@ func (state *proxyCompatState) storeLease(leaseState *proxyCompatLeaseState) {
 	if leaseState.SelectedNodeTag != "" {
 		state.nodeReservations[leaseState.SelectedNodeTag]++
 	}
+	state.pruneInactiveLeasesLocked()
 }
 
 func (state *proxyCompatState) readLease(leaseID string) (proxyCompatLease, bool) {
@@ -40,7 +43,43 @@ func (state *proxyCompatState) releaseLease(leaseID string) error {
 	leaseState.Lease.Status = "released"
 	leaseState.Lease.ReleasedAt = time.Now().Format(time.RFC3339)
 	state.releaseReservationLocked(leaseState.SelectedNodeTag)
+	state.pruneInactiveLeasesLocked()
 	return nil
+}
+
+func (state *proxyCompatState) pruneInactiveLeasesLocked() {
+	if len(state.leases) <= maxRetainedInactiveCompatLeases {
+		return
+	}
+	type inactiveItem struct {
+		id  string
+		key string
+	}
+	var inactive []inactiveItem
+	for id, leaseState := range state.leases {
+		if leaseState == nil {
+			delete(state.leases, id)
+			continue
+		}
+		if leaseState.Lease.Status == "active" {
+			continue
+		}
+		sortKey := firstNonEmptyCompatValue(leaseState.Lease.ReleasedAt, leaseState.Lease.ExpiresAt, leaseState.Lease.CreatedAt)
+		inactive = append(inactive, inactiveItem{id: id, key: sortKey})
+	}
+	if len(inactive) <= maxRetainedInactiveCompatLeases {
+		return
+	}
+	sort.Slice(inactive, func(i, j int) bool {
+		if inactive[i].key != inactive[j].key {
+			return inactive[i].key < inactive[j].key
+		}
+		return inactive[i].id < inactive[j].id
+	})
+	removeCount := len(inactive) - maxRetainedInactiveCompatLeases
+	for i := 0; i < removeCount; i++ {
+		delete(state.leases, inactive[i].id)
+	}
 }
 
 func (state *proxyCompatState) recordUsage(report proxyCompatUsageReport) (proxyCompatUsageRecord, string, string, error) {

@@ -489,16 +489,25 @@ func extractHostFromURI(uri string) string {
 	// Handle different URI schemes
 	lowerURI := strings.ToLower(uri)
 
-	// Standard URL formats, including HTTP and SOCKS upstream proxies.
-	if strings.HasPrefix(lowerURI, "vmess://") ||
-		strings.HasPrefix(lowerURI, "vless://") ||
+	if strings.HasPrefix(lowerURI, "vmess://") {
+		return extractVMessHost(uri)
+	}
+
+	// Standard URL formats, including HTTP(S), SOCKS, and WireGuard upstream proxies.
+	if strings.HasPrefix(lowerURI, "vless://") ||
 		strings.HasPrefix(lowerURI, "trojan://") ||
 		strings.HasPrefix(lowerURI, "hysteria://") ||
 		strings.HasPrefix(lowerURI, "hysteria2://") ||
 		strings.HasPrefix(lowerURI, "hy2://") ||
+		strings.HasPrefix(lowerURI, "tuic://") ||
 		strings.HasPrefix(lowerURI, "anytls://") ||
+		strings.HasPrefix(lowerURI, "wireguard://") ||
+		strings.HasPrefix(lowerURI, "wg://") ||
 		strings.HasPrefix(lowerURI, "http://") ||
-		strings.HasPrefix(lowerURI, "socks5://") {
+		strings.HasPrefix(lowerURI, "https://") ||
+		strings.HasPrefix(lowerURI, "socks://") ||
+		strings.HasPrefix(lowerURI, "socks5://") ||
+		strings.HasPrefix(lowerURI, "socks5h://") {
 		// Standard URL format: scheme://user@host:port?params#fragment
 		parsed, err := url.Parse(uri)
 		if err != nil {

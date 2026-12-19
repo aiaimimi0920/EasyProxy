@@ -33,7 +33,16 @@ func (l *Lookup) LookupURIs(uris []string) []RegionInfo {
 		return regions
 	}
 
-	hosts := resolveURIHosts(uris, net.DefaultResolver, uriLookupTimeout, uriLookupConcurrency)
+	unhintedURIs := make([]string, len(uris))
+	for index, uri := range uris {
+		if info, ok := RegionFromURNetworkHint("", uri); ok {
+			regions[index] = info
+			continue
+		}
+		unhintedURIs[index] = uri
+	}
+
+	hosts := resolveURIHosts(unhintedURIs, net.DefaultResolver, uriLookupTimeout, uriLookupConcurrency)
 	for index, host := range hosts {
 		if host != "" {
 			regions[index] = l.LookupIP(host)

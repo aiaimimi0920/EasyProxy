@@ -16,6 +16,9 @@ func (m *connectorRuntimeManager) startInstance(spec connectorSpec, startupTimeo
 	ctx, cancel := context.WithCancel(m.ctx)
 	cmd := exec.CommandContext(ctx, spec.BinaryPath, spec.Args...)
 	cmd.Dir = spec.WorkingDir
+	if len(spec.Env) > 0 {
+		cmd.Env = append(os.Environ(), spec.Env...)
+	}
 	flushLogs := m.attachConnectorLogs(cmd, spec.DisplayName)
 
 	if err := cmd.Start(); err != nil {

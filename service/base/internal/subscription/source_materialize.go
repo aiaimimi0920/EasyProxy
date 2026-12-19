@@ -59,12 +59,13 @@ func (m *Manager) materializeProxySources(sources []RuntimeSource) []config.Node
 			name = fmt.Sprintf("remote-node-%d", idx+1)
 		}
 		nodes = append(nodes, config.NodeConfig{
-			Name:       name,
-			URI:        uri,
-			Source:     mapSourceOriginToNodeSource(source.Origin),
-			SourceKind: string(source.Kind),
-			SourceName: strings.TrimSpace(source.Name),
-			SourceRef:  runtimeSourceRef(source),
+			Name:                 name,
+			URI:                  uri,
+			Source:               mapSourceOriginToNodeSource(source.Origin),
+			SourceKind:           string(source.Kind),
+			SourceName:           strings.TrimSpace(source.Name),
+			SourceRef:            runtimeSourceRef(source),
+			CloudflareRestricted: extractBoolOption(source.Options, "cloudflare_restricted"),
 		})
 	}
 	return nodes

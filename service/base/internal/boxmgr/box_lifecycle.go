@@ -17,6 +17,7 @@ import (
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
 )
 
 func (m *Manager) PrepareMonitor(ctx context.Context) error {
@@ -37,6 +38,30 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		return nil, fmt.Errorf("build sing-box options: %w", err)
 	}
 
+	instance, err := m.newSingBoxInstance(ctx, opts)
+	if err != nil {
+		filteredCfg, isolated, isoErr := isolateValidSingBoxNodes(ctx, cfg, m.logger)
+		if isoErr != nil {
+			return nil, isoErr
+		}
+		if isolated && filteredCfg != nil {
+			opts, buildErr := builder.Build(filteredCfg)
+			if buildErr != nil {
+				return nil, fmt.Errorf("build sing-box options after node isolation: %w", buildErr)
+			}
+			instance, retryErr := m.newSingBoxInstance(ctx, opts)
+			if retryErr == nil {
+				cfg.Nodes = filteredCfg.Nodes
+				return instance, nil
+			}
+			err = retryErr
+		}
+		return nil, fmt.Errorf("create sing-box instance: %w", err)
+	}
+	return instance, nil
+}
+
+func (m *Manager) newSingBoxInstance(ctx context.Context, opts option.Options) (*box.Box, error) {
 	inboundRegistry := include.InboundRegistry()
 	registerAuthRedactingInbounds(inboundRegistry)
 	outboundRegistry := include.OutboundRegistry()
@@ -61,11 +86,7 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		})
 	}
 
-	instance, err := box.New(box.Options{Context: boxCtx, Options: opts})
-	if err != nil {
-		return nil, fmt.Errorf("create sing-box instance: %w", err)
-	}
-	return instance, nil
+	return box.New(box.Options{Context: boxCtx, Options: opts})
 }
 
 func (m *Manager) createManagedBox(ctx context.Context, cfg *config.Config) (managedBox, error) {

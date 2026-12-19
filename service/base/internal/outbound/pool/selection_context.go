@@ -14,10 +14,11 @@ import (
 // cancellation still propagates until the transport is closed.
 type selectionSetupContext struct {
 	context.Context
-	cancel context.CancelCauseFunc
-	mu     sync.Mutex
-	timer  *time.Timer
-	active bool
+	cancel       context.CancelCauseFunc
+	mu           sync.Mutex
+	timer        *time.Timer
+	active       bool
+	selfTimedOut bool
 }
 
 func newSelectionSetupContext(parent context.Context, timeout time.Duration) (*selectionSetupContext, context.CancelFunc) {
@@ -28,10 +29,23 @@ func newSelectionSetupContext(parent context.Context, timeout time.Duration) (*s
 		defer c.mu.Unlock()
 		if c.active {
 			c.active = false
+			c.selfTimedOut = true
 			c.cancel(context.DeadlineExceeded)
 		}
 	})
 	return c, func() { c.mu.Lock(); c.active = false; c.timer.Stop(); c.cancel(context.Canceled); c.mu.Unlock() }
+}
+
+func didAttemptTimeoutOnFullWindow(attemptCtx context.Context, elapsed time.Duration) bool {
+	if c, ok := attemptCtx.(*selectionSetupContext); ok {
+		c.mu.Lock()
+		selfTimedOut := c.selfTimedOut
+		c.mu.Unlock()
+		if selfTimedOut {
+			return true
+		}
+	}
+	return elapsed >= minPenaltyAttemptBudget
 }
 func (c *selectionSetupContext) Err() error {
 	if context.Cause(c.Context) == context.DeadlineExceeded {

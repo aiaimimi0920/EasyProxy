@@ -67,20 +67,21 @@ type ProbeTargetSpec struct {
 
 // NodeInfo is static metadata about a proxy entry.
 type NodeInfo struct {
-	Tag            string `json:"tag"`
-	Name           string `json:"name"`
-	URI            string `json:"uri"`
-	Mode           string `json:"mode"`
-	ListenAddress  string `json:"listen_address,omitempty"`
-	Port           uint16 `json:"port,omitempty"`
-	Region         string `json:"region,omitempty"`  // GeoIP region code: "jp", "kr", "us", "hk", "tw", "other"
-	Country        string `json:"country,omitempty"` // Full country name from GeoIP
-	SourceKind     string `json:"source_kind,omitempty"`
-	SourceName     string `json:"source_name,omitempty"`
-	SourceRef      string `json:"source_ref,omitempty"`
-	ProtocolFamily string `json:"protocol_family,omitempty"`
-	NodeMode       string `json:"node_mode,omitempty"`
-	DomainFamily   string `json:"domain_family,omitempty"`
+	Tag                  string `json:"tag"`
+	Name                 string `json:"name"`
+	URI                  string `json:"uri"`
+	Mode                 string `json:"mode"`
+	ListenAddress        string `json:"listen_address,omitempty"`
+	Port                 uint16 `json:"port,omitempty"`
+	Region               string `json:"region,omitempty"`  // GeoIP region code: "jp", "kr", "us", "hk", "tw", "other"
+	Country              string `json:"country,omitempty"` // Full country name from GeoIP
+	SourceKind           string `json:"source_kind,omitempty"`
+	SourceName           string `json:"source_name,omitempty"`
+	SourceRef            string `json:"source_ref,omitempty"`
+	ProtocolFamily       string `json:"protocol_family,omitempty"`
+	NodeMode             string `json:"node_mode,omitempty"`
+	DomainFamily         string `json:"domain_family,omitempty"`
+	CloudflareRestricted bool   `json:"cloudflare_restricted,omitempty"`
 }
 
 // TimelineEvent represents a single usage event for debug tracking.

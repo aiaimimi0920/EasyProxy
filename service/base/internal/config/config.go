@@ -456,16 +456,17 @@ func NormalizeInboundProtocol(value string) (string, error) {
 
 // NodeConfig describes a single upstream proxy endpoint expressed as URI.
 type NodeConfig struct {
-	Name       string     `yaml:"name" json:"name"`
-	URI        string     `yaml:"uri" json:"uri"`
-	Port       uint16     `yaml:"port,omitempty" json:"port,omitempty"`
-	Username   string     `yaml:"username,omitempty" json:"username,omitempty"`
-	Password   string     `yaml:"password,omitempty" json:"password,omitempty"`
-	Source     NodeSource `yaml:"-" json:"source,omitempty"`   // Runtime only, not persisted in YAML
-	Disabled   bool       `yaml:"-" json:"disabled,omitempty"` // Runtime only, not persisted in YAML; true = node is disabled
-	SourceKind string     `yaml:"-" json:"source_kind,omitempty"`
-	SourceName string     `yaml:"-" json:"source_name,omitempty"`
-	SourceRef  string     `yaml:"-" json:"source_ref,omitempty"`
+	Name                 string     `yaml:"name" json:"name"`
+	URI                  string     `yaml:"uri" json:"uri"`
+	Port                 uint16     `yaml:"port,omitempty" json:"port,omitempty"`
+	Username             string     `yaml:"username,omitempty" json:"username,omitempty"`
+	Password             string     `yaml:"password,omitempty" json:"password,omitempty"`
+	Source               NodeSource `yaml:"-" json:"source,omitempty"`   // Runtime only, not persisted in YAML
+	Disabled             bool       `yaml:"-" json:"disabled,omitempty"` // Runtime only, not persisted in YAML; true = node is disabled
+	SourceKind           string     `yaml:"-" json:"source_kind,omitempty"`
+	SourceName           string     `yaml:"-" json:"source_name,omitempty"`
+	SourceRef            string     `yaml:"-" json:"source_ref,omitempty"`
+	CloudflareRestricted bool       `yaml:"-" json:"cloudflare_restricted,omitempty"`
 }
 
 type subscriptionCacheEntry struct {

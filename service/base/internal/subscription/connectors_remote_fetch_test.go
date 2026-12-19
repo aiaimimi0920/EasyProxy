@@ -56,6 +56,33 @@ func TestBuildECHWorkerConnectorSpec(t *testing.T) {
 	if len(spec.Args) == 0 || spec.Args[0] != "-f" || spec.Args[1] != "ech.example.com:443/connect" {
 		t.Fatalf("unexpected server args: %#v", spec.Args)
 	}
+	for _, arg := range spec.Args {
+		if arg == "-token" || arg == "token-123" {
+			t.Fatalf("access token must not be passed in CLI args: %#v", spec.Args)
+		}
+	}
+	if len(spec.Env) != 1 || spec.Env[0] != "ECH_TOKEN=token-123" {
+		t.Fatalf("unexpected connector env: %#v", spec.Env)
+	}
+	if spec.CloudflareRestricted {
+		t.Fatal("connector with explicit proxy_ip should not be marked CloudflareRestricted")
+	}
+
+	noProxyIP := source
+	noProxyIP.Options = map[string]any{
+		"connector_type": connectorTypeECHWorker,
+		"connector_config": map[string]any{
+			"local_protocol": "http",
+			"access_token":   "token-123",
+		},
+	}
+	restrictedSpec, err := buildECHWorkerConnectorSpec(cfg, noProxyIP, 0, "/usr/local/bin/ech-workers", "/tmp/connectors")
+	if err != nil {
+		t.Fatalf("buildECHWorkerConnectorSpec(no proxy_ip) error = %v", err)
+	}
+	if !restrictedSpec.CloudflareRestricted {
+		t.Fatal("connector without proxy_ip must be marked CloudflareRestricted")
+	}
 }
 
 func TestConnectorRuntimeManagerReconcileFetchesZenProxyClientSources(t *testing.T) {
