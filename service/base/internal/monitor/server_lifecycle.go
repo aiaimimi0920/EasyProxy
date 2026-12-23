@@ -327,5 +327,3 @@ func shutdownHTTPServerAsync(server *http.Server) {
 		}
 	}()
 }
-
-// SetSubscriptionRefresher sets the subscription refresher for API endpoints.

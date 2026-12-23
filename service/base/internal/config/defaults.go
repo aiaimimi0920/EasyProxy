@@ -301,8 +301,3 @@ func (c *Config) normalizeGateway() error {
 	}
 	return nil
 }
-
-// normalizeInternal applies defaults, loads external nodes, and validates config.
-// If skipSubscriptionFetch is true (reload/refresh scenario), only inline nodes
-// from config.yaml are loaded. Subscription and manual nodes are managed by the
-// SQLite Store and loaded by the caller (app.go / boxmgr).

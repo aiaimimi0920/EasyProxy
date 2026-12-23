@@ -164,7 +164,7 @@ func (s *mappingListFailStore) ListDeviceIPMappings(ctx context.Context) ([]stor
 
 func TestProviderCallbackCannotMutateRetiredProfile(t *testing.T) {
 	runners := newManualProviderFactory()
-	mgr := newProfileTestManager(t, context.Background(), openProfileTestStore(t), WithProviderFactory(runners.Factory))
+	mgr := newProfileTestManagerWithFactory(t, context.Background(), openProfileTestStore(t), runners.Factory)
 
 	first := putProfileWithProvider(t, mgr, "laptop", 0, "https://rules.test/one")
 	retiredRunner := runners.LastRunner(t)
@@ -191,7 +191,12 @@ func openProfileTestStore(t *testing.T) store.Store {
 	return st
 }
 
-func newProfileTestManager(t *testing.T, ctx context.Context, st store.Store, opts ...Option) *Manager {
+func newProfileTestManager(t *testing.T, ctx context.Context, st store.Store) *Manager {
+	t.Helper()
+	return newProfileTestManagerWithFactory(t, ctx, st, defaultProviderFactory)
+}
+
+func newProfileTestManagerWithFactory(t *testing.T, ctx context.Context, st store.Store, factory ProviderFactory) *Manager {
 	t.Helper()
 	cfg := &config.Config{
 		Routing: config.RoutingConfig{
@@ -209,7 +214,7 @@ func newProfileTestManager(t *testing.T, ctx context.Context, st store.Store, op
 			},
 		},
 	}
-	mgr, err := NewManager(ctx, cfg, st, opts...)
+	mgr, err := newManager(ctx, cfg, st, factory)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}

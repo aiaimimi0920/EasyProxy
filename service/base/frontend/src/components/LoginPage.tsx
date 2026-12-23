@@ -50,16 +50,16 @@ export default function LoginPage({ authMode = 'legacy_password', onLogin }: Log
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
             </svg>
           </div>
-          <span className="text-2xl font-black text-primary tracking-tight">Easy Proxies</span>
+          <span className="text-2xl font-black text-primary tracking-tight">EasyProxy</span>
         </div>
 
         <div className="relative z-10 mt-16 lg:mt-0 flex-1 flex flex-col justify-center">
           <h1 className="text-4xl lg:text-5xl xl:text-6xl font-black text-base-content tracking-tight leading-tight">
-            高效、轻量的<br className="hidden lg:block" />
-            <span className="text-primary mt-2 block">代理池管理系统</span>
+            代理池
+            <span className="text-primary mt-2 block">管理控制台</span>
           </h1>
           <p className="text-base-content/60 mt-6 text-base lg:text-lg max-w-md font-medium leading-relaxed">
-            为高可用代理服务提供强劲动力。一站式解决多节点负载均衡、健康检查、区域路由与实时监控。
+            查看节点健康状态、连接记录和流量，配置订阅来源与路由规则。
           </p>
 
           <div className="mt-12 flex flex-col gap-4">
@@ -70,8 +70,8 @@ export default function LoginPage({ authMode = 'legacy_password', onLogin }: Log
                   </svg>
                </div>
                <div>
-                 <div className="text-base-content font-bold text-base">高可用架构</div>
-                 <div className="text-base-content/60 text-xs mt-0.5">多重调度策略与毫秒级故障转移</div>
+                 <div className="text-base-content font-bold text-base">节点选择</div>
+                 <div className="text-base-content/60 text-xs mt-0.5">按策略选择节点，暂时隔离连续失败的节点</div>
                </div>
             </div>
 
@@ -82,15 +82,15 @@ export default function LoginPage({ authMode = 'legacy_password', onLogin }: Log
                   </svg>
                </div>
                <div>
-                 <div className="text-base-content font-bold text-base">自动化管理</div>
-                 <div className="text-base-content/60 text-xs mt-0.5">订阅定时更新与 GeoIP 智能分发</div>
+                 <div className="text-base-content font-bold text-base">订阅与地区</div>
+                 <div className="text-base-content/60 text-xs mt-0.5">定时刷新订阅，使用 GeoIP 识别节点地区</div>
                </div>
             </div>
           </div>
         </div>
 
         <div className="relative z-10 mt-12 hidden lg:block">
-          <p className="text-sm font-medium text-base-content/40">&copy; {new Date().getFullYear()} Easy Proxies. All rights reserved.</p>
+          <p className="text-sm font-medium text-base-content/40">&copy; {new Date().getFullYear()} EasyProxy. All rights reserved.</p>
         </div>
       </div>
 
@@ -183,7 +183,7 @@ export default function LoginPage({ authMode = 'legacy_password', onLogin }: Log
           
           <div className="mt-16 text-center lg:text-left lg:hidden">
              <p className="text-xs text-base-content/30 font-medium">
-               &copy; {new Date().getFullYear()} Easy Proxies. All rights reserved.
+               &copy; {new Date().getFullYear()} EasyProxy. All rights reserved.
              </p>
           </div>
         </div>

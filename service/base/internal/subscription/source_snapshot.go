@@ -276,12 +276,13 @@ func (m *Manager) fetchManifestSources(cfg *config.Config) ([]RuntimeSource, err
 	// Retry only transient timeouts, within the existing request budget. A
 	// manifest-only deployment must not restart on one failed TLS handshake.
 	for attempt := 0; ; attempt++ {
+		started := time.Now()
 		sources, err := m.fetchManifestSourcesOnce(ctx, cfg, attempt == 0)
 		var timeoutErr net.Error
 		if err == nil || attempt >= 2 || ctx.Err() != nil || !errors.As(err, &timeoutErr) || !timeoutErr.Timeout() {
 			return sources, err
 		}
-		m.logger.Warnf("manifest request timed out; retrying (%d/2)", attempt+1)
+		m.logger.Warnf("manifest request timed out; retrying (%d/2) after %s: %v", attempt+1, time.Since(started).Round(time.Millisecond), err)
 		timer := time.NewTimer(time.Duration(attempt+1) * time.Second)
 		select {
 		case <-ctx.Done():
@@ -304,7 +305,7 @@ func (m *Manager) fetchManifestSourcesOnce(ctx context.Context, cfg *config.Conf
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.SourceSync.ManifestURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create manifest request: %w", err)
+		return nil, &manifestIOError{stage: "create manifest request", cause: err}
 	}
 	if strings.TrimSpace(cfg.SourceSync.ManifestToken) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.SourceSync.ManifestToken))
@@ -313,7 +314,7 @@ func (m *Manager) fetchManifestSourcesOnce(ctx context.Context, cfg *config.Conf
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch manifest: %w", err)
+		return nil, &manifestIOError{stage: "fetch manifest", cause: err}
 	}
 	defer resp.Body.Close()
 
@@ -323,7 +324,7 @@ func (m *Manager) fetchManifestSourcesOnce(ctx context.Context, cfg *config.Conf
 
 	var payload manifestResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("decode manifest: %w", err)
+		return nil, &manifestIOError{stage: "decode manifest", cause: err}
 	}
 	if !payload.Success {
 		return nil, fmt.Errorf("manifest response indicated failure")

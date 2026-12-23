@@ -215,5 +215,3 @@ func cloneConfigReflectValue(value reflect.Value, visited map[configCloneVisit]r
 		return value
 	}
 }
-
-// FilePath returns the config file path.

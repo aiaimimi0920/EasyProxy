@@ -29,7 +29,7 @@ export function setToken(token: string | null) {
   }
 }
 
-export function clearToken() {
+function clearToken() {
   setToken(null)
 }
 

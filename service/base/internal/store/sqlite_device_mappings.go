@@ -140,5 +140,3 @@ func (s *sqliteStore) DeleteDeviceIPMapping(ctx context.Context, mappingID strin
 	}
 	return true, nil
 }
-
-// ===================== Subscription status =====================

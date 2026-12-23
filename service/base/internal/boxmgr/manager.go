@@ -152,7 +152,7 @@ type Manager struct {
 
 	// lastAppliedMode and lastAppliedBasePort track the mode/BasePort from the
 	// last successful Start/Reload. Used by TriggerReload to detect changes,
-	// since m.cfg may have been mutated by updateAllSettings before reload.
+	// since the settings handler may have mutated m.cfg before reload.
 	lastAppliedMode     string
 	lastAppliedBasePort uint16
 
@@ -209,9 +209,8 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Keep the manager in an explicit idle state when the dispatcher owns the
-	// entry but the proxy source is empty. This lets DIRECT traffic continue
-	// while a later reload activates the pool without a process restart.
+	// Without a box the management API remains available. Only Local Server
+	// keeps a dispatcher for DIRECT traffic in idle mode (see routingEnabled).
 	if cfg.DispatchEnabled() && len(cfg.Nodes) == 0 && !tunDirectFallback(cfg) {
 		return m.startIdle(cfg, "no proxy nodes")
 	}
@@ -304,10 +303,6 @@ func (m *Manager) startIdle(cfg *config.Config, reason string) error {
 		monitorServer.SetConfig(cfg)
 	}
 	m.startPeriodicHealthCheck(cfg)
-	m.logger.Infof("dispatcher started in idle mode (%s)", reason)
+	m.logger.Infof("proxy pool idle (%s)", reason)
 	return nil
 }
-
-// Reload gracefully switches to a new configuration.
-// For multi-port mode, we must stop the old instance first to release ports.
-// Supports transitioning from idle state (0 nodes → has nodes).

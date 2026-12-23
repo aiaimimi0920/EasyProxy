@@ -11,6 +11,7 @@ func TestLegacyPoolBuildEnablesLiveSharedSelection(t *testing.T) {
 	cfg.Listener.Protocol = config.InboundProtocolMixed
 	cfg.Listener.Address = "127.0.0.1"
 	cfg.Listener.Port = 19199
+	cfg.GeoIP.Enabled = true
 	cfg.Routing.SelectionTiers = []config.SelectionTier{{Kind: "country", Country: "US"}}
 	opts, err := Build(cfg)
 	if err != nil {
@@ -18,6 +19,9 @@ func TestLegacyPoolBuildEnablesLiveSharedSelection(t *testing.T) {
 	}
 	found := false
 	for _, out := range opts.Outbounds {
+		if out.Type == pool.Type && out.Tag != pool.Tag {
+			t.Fatalf("unexpected unreferenced pool %q", out.Tag)
+		}
 		if out.Tag == pool.Tag {
 			p := out.Options.(*pool.Options)
 			if !p.DefaultRegionExclusions || !p.SharedSelection || len(p.SelectionTiers) != 1 || p.SelectionTiers[0].Country != "US" {

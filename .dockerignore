@@ -5,3 +5,14 @@ tmp
 **/*.pyc
 service/base/frontend/node_modules
 upstreams/misub/node_modules
+# Local credentials and state, including the README quick start.
+AIRead
+topology.yaml
+easyproxy-runtime.yaml
+service/base/demo
+service/base/config.yaml
+service/base/nodes.txt
+service/base/data
+deploy/service/base/config.yaml
+deploy/service/base/bootstrap
+deploy/service/base/data

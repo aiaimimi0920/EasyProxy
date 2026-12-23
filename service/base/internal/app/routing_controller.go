@@ -339,7 +339,3 @@ func (rc *RoutingController) Stop() {
 	// gate rejects new intents, so an old token cannot consume a newer guard.
 	rc.stopped = true
 }
-
-// BeginReloadIntent blocks hot updates before a reload caller captures its
-// target. Intents are nestable because TriggerReload/refresh callers can hold
-// an outer intent while ReloadWithPortMap owns the actual transaction.

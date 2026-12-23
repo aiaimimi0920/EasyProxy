@@ -1,0 +1,17 @@
+# 本机试跑：只监听回环地址，不拉取订阅或 GeoIP 数据库。
+# 初始没有上游，仅管理页可用。按根 README 添加自己的节点并重启后再测试代理。
+mode: pool
+listener:
+  address: 127.0.0.1
+  port: 22323
+  protocol: mixed
+management:
+  listen: 127.0.0.1:29888
+geoip:
+  enabled: false
+dns:
+  enabled: false
+routing:
+  enabled: true
+  use_default_rules: false
+  final_policy: PROXY

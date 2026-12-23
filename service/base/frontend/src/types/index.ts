@@ -1,6 +1,6 @@
 // ---- Node & Snapshot types (maps to monitor.Snapshot) ----
 
-export interface NodeInfo {
+interface NodeInfo {
   tag: string
   name: string
   uri: string
@@ -14,7 +14,7 @@ export interface NodeInfo {
   source_ref?: string
 }
 
-export interface TimelineEvent {
+interface TimelineEvent {
   time: string
   success: boolean
   latency_ms: number
@@ -224,7 +224,7 @@ export interface SourceSyncStatus {
 
 // ---- SSE Traffic stream types ----
 
-export interface TrafficStreamNode {
+interface TrafficStreamNode {
   tag: string
   upload_speed: number
   download_speed: number
@@ -276,7 +276,7 @@ export interface GatewayStatus {
   last_error?: string
 }
 
-export interface RoutingProviderConfig {
+interface RoutingProviderConfig {
   url: string
   policy: string
   behavior: string

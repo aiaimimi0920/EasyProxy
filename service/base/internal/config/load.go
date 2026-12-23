@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Load reads the startup YAML and fetches configured subscriptions.
 func Load(path string) (*Config, error) {
 	return loadConfig(path, false)
 }
@@ -49,8 +50,4 @@ func loadConfig(path string, skipSubscriptionFetch bool) (*Config, error) {
 		return nil, err
 	}
 	return &cfg, nil
-}
-
-func (c *Config) normalize() error {
-	return c.normalizeInternal(false)
 }

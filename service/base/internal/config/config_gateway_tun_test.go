@@ -27,7 +27,7 @@ func TestGatewayRejectsInvalidCIDRAndPolicy(t *testing.T) {
 		Routing: GatewayRoutingConfig{NoAvailableProxyPolicy: "DROP"},
 		Ingress: GatewayIngressConfig{TrustedCIDRs: []string{"not-a-cidr"}},
 	}}
-	if err := cfg.normalize(); err == nil {
+	if err := cfg.normalizeInternal(false); err == nil {
 		t.Fatal("expected gateway validation error")
 	}
 }
@@ -49,8 +49,8 @@ func TestGatewayTunDefaults(t *testing.T) {
 		Mode:    "tun",
 		Ingress: GatewayIngressConfig{TrustedCIDRs: []string{"192.0.2.0/24"}},
 	}}
-	if err := cfg.normalize(); err != nil {
-		t.Fatalf("normalize() error = %v", err)
+	if err := cfg.normalizeInternal(false); err != nil {
+		t.Fatalf("normalizeInternal(false) error = %v", err)
 	}
 	if got, want := cfg.Gateway.Tun.InterfaceName, "easyproxy0"; got != want {
 		t.Fatalf("gateway.tun.interface_name = %q, want %q", got, want)
@@ -101,8 +101,8 @@ func TestGatewayTunRejectsConflicts(t *testing.T) {
 				Ingress: GatewayIngressConfig{TrustedCIDRs: []string{"192.0.2.0/24"}},
 			}}
 			tt.mutate(cfg)
-			if err := cfg.normalize(); err == nil {
-				t.Fatal("normalize() unexpectedly accepted invalid TUN configuration")
+			if err := cfg.normalizeInternal(false); err == nil {
+				t.Fatal("normalizeInternal(false) unexpectedly accepted invalid TUN configuration")
 			}
 		})
 	}
@@ -127,8 +127,8 @@ func TestGatewayTunRequiresTrustedCIDRForEachEnabledFamily(t *testing.T) {
 					IPv6: true,
 				},
 			}}
-			if err := cfg.normalize(); err == nil {
-				t.Fatal("normalize() accepted an enabled address family without a trusted CIDR")
+			if err := cfg.normalizeInternal(false); err == nil {
+				t.Fatal("normalizeInternal(false) accepted an enabled address family without a trusted CIDR")
 			}
 		})
 	}
@@ -136,8 +136,8 @@ func TestGatewayTunRequiresTrustedCIDRForEachEnabledFamily(t *testing.T) {
 
 func TestDisabledTunGatewayAllowsTemplateCIDRsToRemainEmpty(t *testing.T) {
 	cfg := &Config{Gateway: GatewayConfig{Mode: "tun"}}
-	if err := cfg.normalize(); err != nil {
-		t.Fatalf("normalize() rejected a disabled TUN template: %v", err)
+	if err := cfg.normalizeInternal(false); err != nil {
+		t.Fatalf("normalizeInternal(false) rejected a disabled TUN template: %v", err)
 	}
 }
 

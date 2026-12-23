@@ -20,6 +20,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
+// PrepareMonitor wires monitoring before startup can block on health checks.
 func (m *Manager) PrepareMonitor(ctx context.Context) error {
 	return m.ensureMonitor(ctx)
 }

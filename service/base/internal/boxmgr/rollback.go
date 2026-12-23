@@ -176,5 +176,3 @@ func (m *Manager) Close() error {
 	}
 	return closeErr
 }
-
-// MonitorManager returns the shared monitor manager.

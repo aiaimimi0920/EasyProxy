@@ -58,11 +58,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 		}
 	}
 
-	// Track nodes by region for GeoIP routing
-	regionMembers := make(map[string][]string)
-	for _, region := range geoip.AllRegions() {
-		regionMembers[region] = []string{}
-	}
+	regionCounts := make(map[string]int)
 	var nodeRegions []geoip.RegionInfo
 	if geoLookup != nil && geoLookup.IsEnabled() {
 		uris := make([]string, len(cfg.Nodes))
@@ -132,18 +128,16 @@ func Build(cfg *config.Config) (option.Options, error) {
 			meta.Region = hintInfo.Code
 			meta.Country = hintInfo.Country
 			meta.CountryISO = hintInfo.ISOCode
-			regionMembers[hintInfo.Code] = append(regionMembers[hintInfo.Code], tag)
 		} else if geoLookup != nil && geoLookup.IsEnabled() {
 			regionInfo := nodeRegions[nodeIndex]
 			meta.Region = regionInfo.Code
 			meta.Country = regionInfo.Country
 			meta.CountryISO = regionInfo.ISOCode
-			regionMembers[regionInfo.Code] = append(regionMembers[regionInfo.Code], tag)
 		} else {
 			meta.Region = geoip.RegionOther
 			meta.Country = "Unknown"
-			regionMembers[geoip.RegionOther] = append(regionMembers[geoip.RegionOther], tag)
 		}
+		regionCounts[meta.Region]++
 
 		metadata[tag] = meta
 		if !detourSource {
@@ -172,7 +166,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 	if cfg.GeoIP.Enabled {
 		log.Println("🌍 GeoIP Region Distribution:")
 		for _, region := range geoip.AllRegions() {
-			count := len(regionMembers[region])
+			count := regionCounts[region]
 			if count > 0 {
 				log.Printf("   %s %s: %d nodes", geoip.RegionEmoji(region), geoip.RegionName(region), count)
 			}
@@ -371,52 +365,6 @@ func Build(cfg *config.Config) (option.Options, error) {
 				},
 			})
 		}
-	}
-
-	// Build GeoIP region-based pool outbounds and routing
-	if cfg.GeoIP.Enabled && enablePoolInbound {
-		// Create pool outbound for each region that has nodes
-		for _, region := range geoip.AllRegions() {
-			members := regionMembers[region]
-			if len(members) == 0 {
-				continue
-			}
-
-			// Build metadata for this region's members
-			regionMeta := make(map[string]poolout.MemberMeta)
-			for _, tag := range members {
-				regionMeta[tag] = metadata[tag]
-			}
-
-			regionPoolTag := fmt.Sprintf("pool-%s", region)
-			regionPoolOptions := poolout.Options{
-				ClaudeRoute:       cfg.ClaudeRoute,
-				Mode:              cfg.Pool.Mode,
-				Members:           members,
-				FailureThreshold:  cfg.Pool.FailureThreshold,
-				BlacklistDuration: cfg.Pool.BlacklistDuration,
-				Metadata:          regionMeta,
-			}
-			outbounds = append(outbounds, option.Outbound{
-				Type:    poolout.Type,
-				Tag:     regionPoolTag,
-				Options: &regionPoolOptions,
-			})
-		}
-
-		// Log GeoIP routing info
-		geoipPort := cfg.GeoIP.Port
-		if geoipPort == 0 {
-			geoipPort = cfg.Listener.Port
-		}
-		geoipListen := cfg.GeoIP.Listen
-		if geoipListen == "" {
-			geoipListen = cfg.Listener.Address
-		}
-		log.Println("🌐 GeoIP Region Routing Enabled:")
-		log.Printf("   Access via: http://%s:%d/{region}", geoipListen, geoipPort)
-		log.Println("   Available regions: /jp, /kr, /us, /hk, /tw, /other")
-		log.Println("   Default (no path): all nodes pool")
 	}
 
 	dnsConfig := cfg.DNS

@@ -2,11 +2,12 @@
 
 ## 适用范围
 
-本文按主题集中维护相关合同，按目录查阅；不包含后续阶段计划。
+用于区分普通代理、智能分流和透明网关的请求路径，以及定位选点失败、地区识别与重载问题。
 
 ## 目录
 
 - [智能分流](#smart-routing)
+- [选路失败诊断](#selection-diagnostics)
 - [默认网关分流](#default-gateway-routing)
 - [透明网关](#transparent-gateway)
 - [Claude 域名专享线路](#claude-domain-route)
@@ -15,98 +16,28 @@
 
 <a id="smart-routing"></a>
 
-## Smart Routing (智能分流入口)
+## 智能分流入口
 
-> Local Server adds shared and independent per-device Profiles on top of this
-> routing engine. For the canonical LAN topology, identity grammar, Profile
-> matrix, and device APIs, see [`local-server.md`](./local-server.md).
+先区分三个问题：**哪个监听接收请求，目标应该直连还是代理，走代理时允许选哪些节点**。分流器解析请求参数和策略，池负责选择与拨号；不是所有进入普通代理池的连接都会经过分流器。
 
-### Goal
+### 哪个入口会启动？
 
-Turn the EasyProxy entry from a plain pool inbound into a *smart proxy entry*
-whose behaviour is driven by a per-request / per-session selection policy. It
-adds Clash/mihomo-style traffic splitting on top of the existing pool, without
-replacing any of the pool's scheduling, health, blacklist, or stats logic.
+| 配置 | 主入口与分流器 |
+| --- | --- |
+| 未启用 Local Server 和智能分流 | 按 `mode` 构建普通入口，没有节点不能按分流空池模式启动 |
+| 仅开启 `routing.enabled`，`routing.listen` 为空或等于主地址 | 分流器接管主地址，不重复绑定普通池入口（A） |
+| 仅开启 `routing.enabled`，另设不同监听地址 | 分流器单独监听（B）；`pool` / `hybrid` 仍可保留原共享入口。容器中需发布实际使用的端口 |
+| 开启 `local_server.enabled` | 只保留设备分流入口。要求 `mode: pool`、`listener.protocol: mixed` 且无额外监听；即使另设地址也不保留普通池入口 |
 
-The feature is opt-in. With `routing.enabled: false` (the default) the runtime
-behaves exactly as before: the sing-box pool inbound serves all traffic with no
-splitting. With `routing.enabled: true` the smart dispatch entry takes over the
-listener host:port and serves both HTTP/HTTPS CONNECT and SOCKS5 on one port.
+Local Server 依次选取 `local_server.listen`、`routing.listen` 和 `listener` 的地址。前两项都填写时必须一致。普通分流在空池空闲状态下不绑定分流端口；Local Server 即使没有上游也能处理直连。其 `routing.enabled` 表示共享 Profile 开关，不能据此判断独立 Profile 或分流器是否工作。检查 `GET /api/routing/status` 的 `dispatcher_ready`，再结合实际监听和一次请求判断。
 
-When `local_server.enabled: true`, the `routing` block is the shared Profile and
-the dispatcher is enabled even when that shared Profile is disabled. A disabled
-selected Profile always routes `DIRECT`; an independent enabled Profile can
-still use its own rules while the shared Profile is disabled. The preferred
-device-aware API is `/api/local-server/*`; `/api/routing/config` and
-`/api/routing/status` remain shared-Profile compatibility aliases.
+入口判定见 [dispatch.go](../service/base/internal/config/dispatch.go)，运行条件见 [routing_controller_config.go](../service/base/internal/app/routing_controller_config.go)。设备身份和共享策略见 [Local Server](local-server.md#local-server)。TUN 另有 [网关规则路径](#default-gateway-routing)。
 
-### Three Orthogonal Layers
+### 请求如何选路？
 
-The selection policy is composed of three independent, combinable layers.
-
-1. **Split (要不要代理)** — based on the destination host/IP, decide DIRECT vs
-   PROXY. Same rule model as Clash/mihomo. Answers only "does this flow need to
-   be proxied?".
-2. **Strategy (用哪个节点)** — applies to PROXY flows:
-   - `stable` — pin all traffic in the same filter bucket to one node (anti-ban:
-     stable egress IP). A new binding prefers a healthy long-lived node and
-     falls back to any healthy node when none qualify. An existing healthy
-     binding does not drift merely because a new long-lived node appears.
-   - `session` — pin a session (by key, falling back to client source IP) to one
-     node for the session TTL. For crawlers that need short-term IP stickiness.
-   - `auto` — the pool's existing Mode selection (health-based / random /
-     balance / sequential).
-3. **Filter (在哪批节点里选)** — narrow the candidate set by country / region /
-   long-lived before strategy selection.
-
-Two entries map onto these layers:
-
-- **Default entry (system proxy, no params)** = split + `stable`. Works out of
-  the box, stable IP.
-- **API entry (with params)** = three param channels override the defaults.
-
-### Architecture
-
-```
-client → dispatch.Server (sniff HTTP vs SOCKS5 on first byte)
-       → parse params → resolve directive + routing policy
-       ├─ DIRECT → net.Dialer
-       └─ PROXY  → pool.WithDirective(ctx) → pool.DialContext
-                   → pool honours stable/session/filter, reusing the existing
-                     health / blacklist / stats engine
-```
-
-Key point: sing-box's static `route.Rules` can express Layer 1 (target-based
-DIRECT/PROXY) but **not** Layers 2/3 (per-request/per-session node choice). So
-the smart logic lives in the dispatcher + pool, and the directive is threaded
-through the dial `context`. sing-box stays a pure transport engine here.
-
-The dispatcher always reads the *live* pool outbound from the box manager
-(`PoolOutbound()`), so it stays correct across config reloads that swap the box.
-The reload lifecycle stops/rebinds the dispatcher only when enabled/listen/auth
-topology changes; source-only and rule-only reloads keep the existing listener.
-Management listener replacement applies the target config/auth snapshot before
-the new address accepts requests and restores the old snapshot on rollback.
-If candidate startup, health validation, listener binding, or lifecycle
-completion fails, boxmgr restores the last applied box and routing snapshot.
-
-### Packages
-
-- `internal/routerule/` — rule engine (DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN /
-  IP-CIDR / GEOIP / FINAL), built-in China-direct default set, and remote rule
-  providers (`rule_providers`).
-- `internal/dispatch/` — smart entry server. HTTP/HTTPS CONNECT + SOCKS5 on one
-  port via first-byte protocol sniffing. Parses params, decides DIRECT/PROXY,
-  injects the directive into the dial context.
-- `internal/outbound/pool/` (extended) — `directive.go` (selection directive +
-  ctx carrier), `sticky.go` (stable buckets + session bindings with lazy TTL),
-  filter-aware candidate selection. **Backward compatible**: a nil directive
-  falls back byte-for-byte to the original `selectMember`.
-- `internal/monitor/` (extended) — node `firstSeenAt` + long-lived self-rating
-  (uptime + success rate); `Snapshot` exposes `LongLived` / `UptimeSeconds`.
-  Reload probes bind generation, round ID, and probe revision; candidate rounds
-  supersede periodic rounds, so old/candidate late completions cannot overwrite
-  the active box's health state.
+1. HTTP、CONNECT 或 SOCKS5 请求先经过入口认证。分流入口可读取下文的请求参数；普通池不提供同样的指令解析。
+2. 规则判断目标走 `DIRECT` 还是 `PROXY`。`nosplit` 要求代理，不代表允许跳过健康或权限检查。
+3. 代理池先执行硬性筛选，再在候选中按策略选择。即使没有显式请求参数，也会应用默认地区排除等约束。`auto`、`stable`、`session` 的选择范围不同，不是所有流量都锁在同一个节点上。
 
 ### Long-lived rating (B rule)
 
@@ -145,7 +76,7 @@ per-pool cleanup goroutine.
 ### 默认代理的地区排除
 
 通用代理池（包括默认 HTTP/SOCKS、透明网关及额外的通用池监听入口）不自动选择
-GeoIP 元数据识别为中国 `CN`、香港 `HK`、澳门 `MO` 的节点。此约束先于国家优先级、
+节点元数据识别为中国 `CN`、香港 `HK`、澳门 `MO` 的节点。此约束先于国家优先级、
 延迟/稳定性层级与通用池回退执行；没有其他可用候选时，不会重新放入这些节点。
 节点仍保留在订阅、列表和健康检查中，不标记为故障或从配置删除。
 
@@ -153,20 +84,20 @@ GeoIP 元数据识别为中国 `CN`、香港 `HK`、澳门 `MO` 的节点。此�
 或 `X-Proxy-Country: MO`。`pin=<tag>` / `pin-strict=<tag>` 只对指定节点豁免地区排除；
 普通 pin 失效后的自动候选仍遵守排除规则，strict pin 仍失败关闭。
 单独指定 `stable`、`session`、`sid`、`nosplit` 不豁免地区排除。Profile 内的默认地区筛选
-和优先层级也不视为本次请求的显式参数。专用节点/地区入口与内部 bootstrap 池保持原语义。
+和优先层级也不视为本次请求的显式参数。独立节点端口与内部 bootstrap 池不等同于通用池。
 以上豁免不跳过鉴权、健康状态、协议或其他硬性筛选。
 
 本规则不改变目标站点的 DIRECT/PROXY 分流，也不改变既有无可用节点时的直连策略。
-地区依据当前 GeoIP 节点元数据，不根据节点名称猜测；未知地区保持原行为。
+[构建节点元数据](../service/base/internal/builder/builder.go) 时，明确的 URnetwork 地区提示优先，其次才是启用的 GeoIP 查询，无法确定时归入 `other`。GeoIP 不会另开 `/jp` 等管理接口。
 节点接入地址的地区不等于网站看到的最终出口地区，因此这不是对所有实际出口的地理保证。
 
-### API parameters (only when `routing.enabled`)
+### 分流入口的请求参数
 
 Two public request channels are merged in increasing priority:
 **path/username < HTTP header**. The dispatcher also has an internal bound
 overlay, but no public configuration currently exposes port-bound directives.
 
-#### Path prefix (HTTP)
+#### HTTP 路径前缀
 
 ```
 CONNECT stable+us/example.com:443
@@ -186,7 +117,7 @@ Tokens (case-insensitive, `+`-separated):
 | `sid=<key>` | session key |
 | `split` / `nosplit` | enable/disable splitting (nosplit = force PROXY) |
 
-#### HTTP headers
+#### HTTP 请求头
 
 `X-Proxy-Strategy`, `X-Proxy-Country`, `X-Proxy-Region`, `X-Proxy-Long-Lived`,
 `X-Proxy-Pin`, `X-Proxy-Session`, `X-Proxy-Split`.
@@ -208,18 +139,18 @@ prefix:
 socks5h://stable+us+sid=job42@<proxy>:22323
 ```
 
-Auth rules when `listener.username` / `listener.password` are set:
+以下是普通分流入口的认证规则。Local Server 使用 [统一凭据和设备身份](local-server.md#local-server)，不要把设备 ID 当作密码。
 
 - SOCKS password must equal `listener.password`.
 - The username's leading segment (before the first `+`) is compared to
   `listener.username`; everything after `+` is the directive token.
 - When no proxy auth is configured, the username is used purely as the token.
 
-### Config
+### 分流配置示例
 
 ```yaml
 routing:
-  enabled: true                  # 默认 false；开启后接管 listener host:port
+  enabled: true                  # 普通分流默认关闭；地址相同才接管
   # listen: 0.0.0.0:22323        # 留空则接管 listener 的 host:port
   default_strategy: stable       # 默认入口策略：stable / session / auto
   use_default_rules: true        # 附加内置“中国直连”默认规则集
@@ -228,7 +159,7 @@ routing:
     - "DOMAIN-SUFFIX,example.com,DIRECT"
     - "GEOIP,CN,DIRECT"
   rule_providers:                # 远程规则集（失败软处理，按 interval 刷新）
-    - url: "https://.../direct-domains.txt"
+    - url: "https://example.com/direct-domains.txt"
       policy: DIRECT
       behavior: domain           # domain | classical
       interval: 24h
@@ -239,8 +170,7 @@ routing:
     ttl: 10m
 ```
 
-Rule precedence inside the engine: `routing.rules` first, then provider rules,
-then the built-in default set (when `use_default_rules`), then `final_policy`.
+规则按 `routing.rules`、`routing.rule_files`、`routing.rule_providers`、可选内置规则的顺序匹配，未命中再取 `routing.final_policy`。示例的远端地址是占位符，不需要时请删除整个 `rule_providers`。
 `final_policy` is stored separately from parsed rules, so legacy/default `FINAL`
 entries cannot silently override the configured authoritative fallback.
 
@@ -303,34 +233,19 @@ its ports, so existing proxy connections can be interrupted. The historical
 is retained as additional manual-refresh wait budget; it does not delay old-box
 closure or provide zero-downtime proxy reloads.
 
-### Limitations / notes
+### 使用限制
 
-- GEOIP rules apply only to literal-IP destinations (no per-request DNS
-  resolution, to avoid blocking the hot path). Domain destinations fall through
-  to domain rules + FINAL.
-- SOCKS5 supports CONNECT only; UDP ASSOCIATE and BIND are not implemented.
-- Route B requires an explicit Docker/Compose port mapping for the custom
-  `routing.listen` port.
-- Port-bound fixed directives exist only as an internal dispatcher overlay and
-  are not currently exposed through user configuration.
-- The default entry shares one node across all default traffic (the anti-ban
-  goal), which concentrates concurrency/bandwidth on that node by design.
-- All new behaviour is gated by `routing.enabled` and the presence of a ctx
-  directive; disabled = current behaviour, unchanged.
-- Under Local Server, `routing.enabled` is the shared Profile's enabled state,
-  not the dispatcher lifecycle switch. See the companion Local Server document
-  before applying legacy multi-port or route-B guidance.
+- 分流入口的 GEOIP 规则只比较实际 IP，不为每个域名请求额外阻塞解析；透明网关可同时保留原始目的 IP 和嗅探域名。
+- 分流器的 SOCKS5 入口支持 CONNECT，不支持 BIND 或 UDP ASSOCIATE。不能据此推断 TUN 的 UDP 能力。
+- 端口绑定的内部指令覆盖不是公开的配置项。请求头没有 strict pin，必须使用路径或用户名中的 `pin-strict=<tag>`。
 
 <a id="default-gateway-routing"></a>
 
 ## 默认网关规则分流
 
-### 本次修改边界
+### 未启用 Local Server 时的 TUN 规则
 
-修复 `gateway.mode: tun` 且未启用 `local_server` 的默认网关路径。
-不修改 HTTP / CONNECT / SOCKS5 的客户端参数解析、`split` / `nosplit`、
-显式节点选择、严格固定节点以及设备 profile 的既有行为，也不通过开启
-`routing.enabled` 或 `local_server.enabled` 来间接改变这些入口。
+`gateway.mode: tun` 的网关分流不要求先开启 HTTP 分流器。不要为了启用网关规则而同时改变普通客户端的监听拓扑。
 
 默认 TUN 网关复用已有规则引擎和配置，匹配顺序为：
 
@@ -340,7 +255,7 @@ closure or provide zero-downtime proxy reloads.
 4. `routing.use_default_rules` 开启时的内置规则，包括私网、常见国内域名和 `GEOIP,CN,DIRECT`。
 5. `gateway.routing.final_policy`，可选 `PROXY` 或 `DIRECT`；不再被内置规则里的 `FINAL,PROXY` 覆盖。
 
-`geoip.enabled` 开启时，TUN 网关现在真正加载 `geoip.database_path`。
+`geoip.enabled` 开启时，TUN 网关加载 `geoip.database_path`。
 数据库配置为空或加载失败会明确报错，而不是悄悄让国内 IP 落入代理兜底。
 数据库自动更新沿用 `geoip.auto_update_enabled` 与 `geoip.auto_update_interval`。
 网关停止时关闭其 GeoIP 查询资源，并停止规则 provider 刷新。
@@ -463,6 +378,22 @@ In `connection_diagnostics.by_category`, `remote_circuit_open` identifies an
 explicit circuit-breaker response from the peer, not a local node blacklist.
 `network_unreachable` covers unreachable hosts and networks. Neither category
 changes the routing or node health thresholds.
+
+<a id="selection-diagnostics"></a>
+
+### 选路失败诊断
+
+先对照 `GET /api/nodes` 的可用节点与 `GET /api/debug` 中的 `connection_diagnostics`。有健康节点不代表它们符合这一次请求的地区、协议、固定标签或其他约束。
+
+An initial pool selection with no eligible member counts once as
+`no_healthy_proxy`, even if the gateway subsequently falls back to DIRECT.
+`by_source` uses `pool_select_tcp_` or `pool_select_udp_` plus the last hard
+gate that eliminated the remaining candidates: `empty`, `tag`, `fingerprint`,
+`region`, `auth`, `blacklist`, `network`, `protocol`, `health` or `filter`.
+This is not a claim that all nodes failed that gate. Exhausting alternatives
+after an actual dial failure does not count a second selection failure.
+An HTTP proxy CONNECT 407 is reported as `upstream_auth` at both the pool and
+dispatch boundaries; it is not a destination 401/403 or local login failure.
 
 ### Docker/NAS Example
 

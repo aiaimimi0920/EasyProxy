@@ -139,7 +139,3 @@ func (m *Manager) StickySnapshot() (pool.StickySnapshot, bool) {
 	}
 	return sr.StickySnapshot(), true
 }
-
-// PrepareMonitor initializes the shared monitor manager/server ahead of the
-// main box startup so callers can wire API integrations before startup blocks
-// on initial health checks.

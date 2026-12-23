@@ -396,5 +396,3 @@ func runProbeWithTimeout(parent context.Context, timeout time.Duration, probe pr
 		return 0, ctx.Err()
 	}
 }
-
-// Stop stops the periodic health check.

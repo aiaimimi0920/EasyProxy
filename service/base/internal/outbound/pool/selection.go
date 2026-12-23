@@ -13,10 +13,6 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-func (p *poolOutbound) pickMember(network string, excluded map[string]struct{}, directive *SelectionDirective) (*memberState, error) {
-	return p.pickMemberForDestination(network, excluded, directive, M.Socksaddr{})
-}
-
 func (p *poolOutbound) pickMemberForDestination(network string, excluded map[string]struct{}, directive *SelectionDirective, destination M.Socksaddr) (*memberState, error) {
 	now := time.Now()
 	candidates := p.getCandidateBuffer()
@@ -31,25 +27,17 @@ func (p *poolOutbound) pickMemberForDestination(network string, excluded map[str
 			return nil, err
 		}
 	}
-	enforceTCPHealth := network != N.NetworkUDP
-	candidates = p.availableMembersLocked(now, network, candidates, sourceStates, secondaryStates, enforceTCPHealth, enforceTCPHealth, excluded, directive)
+	candidates, gate := p.availableMembersLocked(now, network, candidates, sourceStates, secondaryStates, excluded, directive)
 	p.mu.Unlock()
 
 	if len(candidates) == 0 {
-		p.mu.Lock()
-		candidates = p.availableMembersLocked(now, network, candidates, sourceStates, secondaryStates, true, false, excluded, directive)
-		p.mu.Unlock()
-	}
-
-	if len(candidates) == 0 {
-		p.mu.Lock()
-		candidates = p.availableMembersLocked(now, network, candidates, sourceStates, secondaryStates, false, false, excluded, directive)
-		p.mu.Unlock()
-	}
-
-	if len(candidates) == 0 {
 		p.putCandidateBuffer(candidates)
-		return nil, E.New("no healthy proxy available")
+		err := E.New("no healthy proxy available")
+		// A retry that ran out of alternatives already has a recorded dial fault.
+		if len(excluded) == 0 && p.monitor != nil {
+			p.monitor.ObserveConnectionFailure(gate.source(network), "", destination.String(), err, false)
+		}
+		return nil, err
 	}
 
 	if (directive == nil || directive.RequiredTag == "") && isCloudflareRestrictedDestination(destination) {
@@ -143,60 +131,78 @@ func (p *poolOutbound) availableMembersLocked(
 	buf []*memberState,
 	sourceStates map[string]monitor.SourceSelectionState,
 	secondaryStates map[string]monitor.SecondarySelectionState,
-	enforceSourceExclusion bool,
-	enforceSecondaryExclusion bool,
 	excluded map[string]struct{},
 	directive *SelectionDirective,
-) []*memberState {
+) ([]*memberState, selectionGate) {
 	result := buf[:0]
+	gate := gateEmpty
+	best := relaxSource
 	for _, member := range p.members {
 		if directive != nil && directive.RequiredTag != "" && member.tag != directive.RequiredTag {
+			gate = max(gate, gateTag)
 			continue
 		}
 		if directive != nil && directive.RequiredNodeFingerprint != "" && !strings.EqualFold(config.NodeFingerprint(p.options.Metadata[member.tag].URI), strings.TrimSpace(directive.RequiredNodeFingerprint)) {
+			gate = max(gate, gateFingerprint)
 			continue
 		}
 		if _, skip := excluded[member.tag]; skip {
 			continue
 		}
 		if !p.memberAllowedByDefaultRegionPolicy(member, directive) {
+			gate = max(gate, gateRegion)
 			continue
 		}
 		// Authentication rejection must survive source/secondary fail-open and
 		// blacklist release. Only a fresh successful member probe can recover it.
 		if member.entry.UpstreamAuthFailed() {
+			gate = max(gate, gateAuth)
 			continue
 		}
 		// Check blacklist via shared state (auto-clears if expired)
 		if member.shared != nil && member.shared.isTransportBlacklisted(network, now) {
+			gate = max(gate, gateBlacklist)
 			continue
 		}
 		if network != "" && !common.Contains(member.outbound.Network(), network) {
+			gate = max(gate, gateNetwork)
 			continue
 		}
 		if !p.memberMatchesRequiredAvailableProtocol(member, directive) {
+			gate = max(gate, gateProtocol)
 			continue
 		}
 		if hasSelectionTiers(directive) && member.entry != nil {
 			snap := member.entry.Snapshot()
 			if snap.InitialCheckDone && !snap.EffectiveAvailable {
+				gate = max(gate, gateHealth)
 				continue
 			}
 		}
 		if directive != nil && !p.memberMatchesFilter(member, directive) {
+			gate = max(gate, gateFilter)
 			continue
 		}
-		if enforceSourceExclusion {
-			if state, ok := sourceStates[p.sourceRefForMember(member)]; ok && state.Excluded {
-				continue
+		// Keep only the least relaxed nonempty group, in original order. This
+		// avoids rechecking hard constraints up to three times on an empty pool.
+		rank := relaxNone
+		if network != N.NetworkUDP {
+			if sourceStates[p.sourceRefForMember(member)].Excluded {
+				rank = relaxSource
+			} else if p.secondaryExcludedForMember(member, secondaryStates) {
+				rank = relaxSecondary
 			}
 		}
-		if enforceSecondaryExclusion && p.secondaryExcludedForMember(member, secondaryStates) {
+		if rank > best {
 			continue
+		}
+		if rank < best {
+			result = result[:0]
+			best = rank
 		}
 		result = append(result, member)
 	}
-	return result
+	return result, gate
 }
 
 // memberMatchesFilter reports whether a member satisfies the directive's

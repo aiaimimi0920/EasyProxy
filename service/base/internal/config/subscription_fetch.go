@@ -284,8 +284,3 @@ func cloneSubscriptionCacheNodes(nodes []NodeConfig) []NodeConfig {
 	}
 	return cloned
 }
-
-// ParseSubscriptionContent tries to parse subscription content in various
-// formats. It is shared by both config-time subscription loading and runtime
-// source-sync/bootstrap refresh paths so manifest/fallback subscriptions are
-// interpreted exactly the same way as local subscription URLs.

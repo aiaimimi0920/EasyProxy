@@ -376,5 +376,3 @@ func applyDimensionPenalty(
 		state.Penalty = minorPenalty
 	}
 }
-
-// Probe triggers a manual health check.

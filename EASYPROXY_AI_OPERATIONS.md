@@ -1,406 +1,60 @@
-# EasyProxy AI Operations Manual
+# EasyProxy 运维速查
 
-> This document is the operator contract for another AI, automation agent, or
-> service integrating with EasyProxy. Read the repository configuration and the
-> target host state before changing anything. Never invent credentials, image
-> tags, source URLs, or deployment addresses.
+先记录目标实例、版本或镜像摘要、启动参数、实际挂载和本次允许的操作。本文给出判断顺序，不代表任何一台主机当前已部署、可访问或获准修改。[历史回执](docs/deployment-records.md) 只能证明记录当时的结果。
 
-## 1. Product Model
+## 先做只读检查
 
-EasyProxy is a multi-surface proxy runtime, not only a static subscription
-converter.
+1. **找对进程。** 直接运行看 `-config`；容器看 `/var/lib/easyproxy/config/config.yaml` 对应的宿主机文件。不要根据目录名、`topology.yaml` 或模板推断在线设置。使用 bootstrap 时还要查后台同步是否开启。参见 [容器配置](deploy/service/base/README.md)。
+2. **确认认证。** 在管理地址请求 `GET /api/auth`，按返回要求登录。代理端口、管理端口和远端 Manifest 是三种不同的访问目标，认证头不可互换。
+3. **区分三种状态。** 配置节点不一定在运行，运行节点不一定可用，可用节点不一定满足本次请求的硬性筛选。记录数量、最近失败阶段和时间，不复制完整节点或订阅内容。
+4. **验证数据面。** 从预期客户端经指定入口发一次有超时的请求，检查目标响应、策略与流量计数。确认请求没有被 `NO_PROXY` 或直连规则绕开。管理页 HTTP 200 不能代替这个步骤。
 
-| Surface | Responsibility | Source of truth |
+### 接口导航
+
+下表列出管理地址上的常用读取路径。实现见 [路由注册](service/base/internal/monitor/server.go) 和 [设备路由](service/base/internal/monitor/local_server.go)。
+
+| 要判断的问题 | GET 路径 | 判断依据 |
 | --- | --- | --- |
-| service/base | Go runtime, proxy listener, routing, node pool, management API, SQLite, connectors | service/base/internal/ |
-| upstreams/misub | Manifest management, source probing, aggregation, Vue UI, Cloudflare Functions | upstreams/misub/ |
-| upstreams/aggregator | Upstream subscription collection and renewal workflows | upstreams/aggregator/ |
-| upstreams/ech-workers | ECH worker runtime used through connector sources | upstreams/ech-workers/ |
-| workers/ech-workers-cloudflare | Cloudflare worker deployment surface | workers/ech-workers-cloudflare/ |
-| deploy/ and scripts/ | Lifecycle adapters, Docker/GHCR operations, gateway assets, release checks | deploy/, scripts/ |
+| 本地设置是否正确 | `/api/settings`、`/api/nodes/config`、`/api/connectors/config` | 与真正挂载的配置和手动节点对照；不要把凭据的隐藏值当成空密码 |
+| 节点是否已可用 | `/api/nodes`、`/api/nodes?only_available=1` | 核对总数和 `available_nodes`；`prefer_available=1` 只排序，不排除故障节点 |
+| 为什么会选点失败 | `/api/debug`、`/api/routing/status`、`/api/routing/config` | 对照 `connection_diagnostics`、决策与 `dispatcher_ready`，见 [失败分类](docs/routing.md#selection-diagnostics) |
+| 订阅是否真的刷新 | `/api/subscription/status`、`/api/source-sync/status`、`/api/source-sync/source-health` | 检查最近结果、错误、实际来源；[回退](docs/architecture.md#unified-source-architecture) 不等于远端已恢复 |
+| 设备命中哪份策略 | `/api/local-server/status`、`/api/local-server/config`、`/api/local-server/profiles/shared`、`/api/local-server/devices`、`/api/local-server/ip-mappings` | 显式设备、地址映射、共享回退依次核对；共享开关不等于分流器开关 |
+| 是否为网关流量 | `/api/gateway/status` | 另核 TUN、DNS、路由和实际客户端路径，见 [网关回滚](docs/routing.md#transparent-gateway) |
+| 哪些候选排名靠前 | `/api/best-proxy?top=5` | 可用性评分降序、有效延迟升序、活动连接数升序。无候选返回 404。多端口未开放时不能直接使用 `proxy_url` |
 
-`topology.yaml` is the non-secret deployment contract. It contains environment
-variable names, never resolved credentials. `deploy/service/base/config.yaml`
-is the persistent local runtime authority; ordinary deploys and topology updates
-must not overwrite it. There is no root renderer or second config writer.
+`/api/nodes/traffic/stream` 是持续流，客户端退出时主动取消。`/api/export` 的内容可能包含可直接使用的凭据，不属于可公开的诊断输出。
 
-## 2. Deployment Modes
+### 认证和错误
 
-### 2.1 Local Docker or GHCR deployment
+- `POST /api/auth` 用于登录。受保护的管理路由接受 `session_token` Cookie 或 Bearer 会话；[服务间认证](service/base/internal/monitor/server_auth.go) 还支持管理密码或 Bearer 密码，有统一用户名时可用 Basic。代理端的 `Proxy-Authorization` 不能代替管理认证。
+- 管理接口 `401` 先检查凭据代次和会话；上游 CONNECT `407` 是上游代理认证问题，不要因此轮换控制台密码。
+- `409` 先读响应：可能是配置版本冲突，也可能正在重载。等待当前操作结束，重读并比较后再决定是否写入。
+- `503 INITIAL_PROXY_PROBE_PENDING` 表示首次探测未完成。只对安全读取做有界退避，不把超时的写请求当成一定失败后重新发送。
+- 不记录 Cookie、认证头、密码、令牌、导入码、原始 URL、代理 URI、租约凭据或未脱敏的请求体。管理地址和传输安全见 [本地访问控制](docs/security.md#local-auth)。
 
-This is the normal operator path for service/base.
+## 只有确认需要变更时才执行
 
-Prerequisites:
-
-- PowerShell and Docker Engine/Desktop with Docker Compose.
-- A real GHCR owner and release tag, or a complete image reference.
-- A validated `topology.yaml` and an initialized service runtime config.
-
-Initialize both independent contracts:
-
-    powershell -ExecutionPolicy Bypass -File .\scripts\initialize-config.ps1 -Target topology
-    powershell -ExecutionPolicy Bypass -File .\scripts\initialize-config.ps1 -Target runtime
-
-Resolve each environment variable name referenced by topology in the process or
-protected platform secret store. Runtime-only credentials remain in the ignored
-service config. For example:
-
-    $env:CLOUDFLARE_ACCOUNT_ID = '<account-id>'
-    $env:CLOUDFLARE_API_TOKEN = '<deployment-token>'
-    $env:MISUB_MANIFEST_TOKEN = '<machine-token>'
-    $env:ECH_TOKEN = '<connector-token>'
-
-Add connector credentials only for enabled connectors. Keep passwords, API keys,
-access tokens, R2 keys, Cloudflare tokens, and ECH tokens in a secret store or
-environment-backed config. Never commit them.
-
-Deploy a published GHCR release:
-
-    powershell -ExecutionPolicy Bypass -File .\scripts\deploy-easyproxy.ps1 -TopologyPath .\topology.yaml -FromGhcr -GhcrOwner <owner> -ReleaseTag <release-tag>
-
-Equivalent root wrapper:
-
-    powershell -ExecutionPolicy Bypass -File .\scripts\deploy-subproject.ps1 -Project easyproxy-ghcr -TopologyPath .\topology.yaml -ReleaseTag <release-tag>
-
-Pin a complete image directly:
-
-    powershell -ExecutionPolicy Bypass -File .\scripts\deploy-easyproxy.ps1 -FromGhcr -Image ghcr.io/<owner>/easy-proxy-monorepo-service:<release-tag>
-
-The root deploy script initializes the runtime config only when it is absent,
-ensures the runtime Docker network, pulls the image unless -SkipPull is used,
-writes Compose inputs, replaces the same-name runtime container, and starts it
-through Compose. The lower-level implementation is
-deploy/service/base/scripts/deploy-ghcr-runtime.ps1.
-
-For source-less hosts, use -ImportCode or -BootstrapFile. Those inputs are
-mutually exclusive. Do not enable remote bootstrap sync unless the bootstrap/R2
-service is intended to own later config replacements.
-
-### 2.2 Service-only development run
-
-For a local checkout and a rendered config:
-
-    Set-Location service/base
-    go mod download
-    go build -tags "with_utls with_quic with_grpc with_wireguard with_gvisor" -o easy-proxy .\cmd\easy_proxies
-    .\easy-proxy.exe --config .\config.yaml
-
-The embedded management UI is normally served at
-http://127.0.0.1:29888/.
-An empty management password is accepted only on a loopback listener. Binding
-the management plane to a wildcard, LAN, or other non-loopback address requires
-a non-empty password; Local Server mode derives it from `local_server.auth`.
-
-### 2.3 Debian/NAS gateway deployment
-
-The approved topology separates the Synology DSM host from the Debian VM:
-
-| Host | Role |
-| --- | --- |
-| 192.168.15.200 | Synology DSM host; may run an overlay relay |
-| 192.168.15.201 | Debian 12 VM; validated EasyProxy gateway runtime |
-
-Repository bootstrap path:
-
-    sudo ./deploy/gateway/debian/bootstrap-gateway.sh
-    sudo mkdir -p /opt/easyproxy-gateway/config /opt/easyproxy-gateway/data /opt/easyproxy-gateway/compose
-    sudo cp ./deploy/gateway/debian/docker-compose.yaml /opt/easyproxy-gateway/compose/
-    sudo cp ./deploy/gateway/debian/.env.example /opt/easyproxy-gateway/compose/.env
-    cd /opt/easyproxy-gateway/compose
-    sudo docker compose up -d
-
-Set EASY_PROXY_IMAGE in the target .env to a trusted image. An example image
-tag in a README is not proof that a public tag still exists.
-
-Gateway prerequisites are host networking, CAP_NET_ADMIN, CAP_NET_RAW,
-iproute2, nftables, policy routing, and kernel TPROXY support. Gateway
-containers must use EASY_PROXY_RUN_AS_ROOT=1; ordinary proxy containers should
-remain unprivileged. Do not expose 22323, 29888, or the transparent listener to
-WAN or guest networks.
-
-The checked-in Debian asset is a conservative gateway asset. The live validated
-.201 instance additionally has /dev/net/tun, CAP_NET_ADMIN, and CAP_NET_RAW.
-This is a property of that deployed Compose/runtime input, not a guarantee that
-every checkout has a complete TUN deployment. Verify the actual container
-device/capabilities before claiming TUN support.
-
-Transparent gateway rollback:
-
-1. Set gateway.enabled: false and reload, or stop the gateway container.
-2. Confirm GET /api/gateway/status returns applied: false.
-3. Inspect ip rule, ip route show table 100, and nft list table inet easyproxy_gateway.
-4. Restore the client route/default gateway.
-
-Never delete another application's nftables table or policy rule. The current
-transparent-gateway documentation only claims Phase-1 TCP behavior. Do not claim
-complete UDP, QUIC, WebRTC-like, IPv6-capture, or DNS interception support just
-because an API payload contains udp_enabled or DNS fields.
-
-## 3. Configuration Contract
-
-The deployment schema is `topology.schema.json`; the service schema is
-`service/base/config.example.yaml`; the one-time runtime template is
-`deploy/service/base/config.template.yaml`.
-
-| Path | Meaning |
-| --- | --- |
-| mode | Runtime mode; pool mode is safest for Local Server |
-| listener | Explicit HTTP/CONNECT/mixed proxy address, protocol, and optional credentials |
-| multi_port | Optional additional protocol ports; avoid with Local Server |
-| pool | Outbound selection and health pool settings |
-| management | Management listener, probe targets, interval, password |
-| routing | Smart routing, rule files, providers, strategy, optional custom listener |
-| local_server | Device/profile-aware local server; requires pool + mixed listener topology |
-| gateway | Transparent gateway settings and trusted ingress/capture policy |
-| source_sync | Manifest URL/token, refresh interval, fallback sources, connector runtime |
-| connectors | ECH, ZenProxy, and other runtime connector descriptors |
-| subscriptions | Direct subscription URLs |
-| nodes / nodes_file | Static node alternatives |
-
-Smart routing has two deployment paths:
-
-- Route A: routing.enabled true and empty routing.listen; dispatch takes over
-  the existing listener, normally 22323.
-- Route B: set a different routing.listen and publish that port in Compose.
-  Editing YAML alone does not publish a host port.
-
-Local Server is deliberately incompatible with legacy multi-port, hybrid, and
-extra-listener topologies. Its effective credentials come from
-`local_server.auth`. The password is write-only in the UI and must not be
-recovered from a read response.
-
-## 4. Using the Proxy
-
-The standard explicit listener is 22323. HTTP forward requests and HTTPS CONNECT
-are handled by the dispatch server:
-
-    $proxy = "http://<proxy-user>:<proxy-password>@<host>:22323"
-    curl.exe --proxy $proxy https://www.google.com/generate_204 -I --max-time 25
-
-For a SOCKS-capable deployment, use the protocol and credential combination in
-the actual rendered config. Do not infer SOCKS availability from a mixed label
-alone; perform a real SOCKS handshake against the target release.
-
-The live .201 smoke test passed authenticated HTTP proxy traffic and returned
-Google 204. An unauthenticated request correctly returned 407 Proxy
-Authentication Required. This proves the listener/upstream path, not universal
-health of every node.
-
-Transparent gateway clients must route trusted traffic to the Debian gateway.
-The same rule engine and node pool are used for transparent TCP and explicit
-proxy traffic. The default failure policy is:
-
-    usable proxy node -> PROXY
-    no usable node    -> DIRECT
-    gateway stopped   -> normal forwarding after rule cleanup
-
-## 5. Management API
-
-Base URL: http://<management-host>:29888.
-
-Container deployments use `/var/lib/easyproxy/config/config.yaml` as the
-writable runtime authority. `/etc/easyproxy/config.yaml` is bootstrap-only.
-
-GET /api/auth is unauthenticated discovery. It reports whether the runtime uses
-the canonical username/password pair. Other API routes use management auth.
-
-Accepted forms are implemented in service/base/internal/monitor/server.go:
-
-    Authorization: <management-password>
-
-The middleware also accepts Authorization: Bearer <session-or-password>, a
-valid session_token cookie, or HTTP Basic authentication with the configured
-management username/password. Proxy-Authorization is not a management API
-credential.
-
-Example:
-
-    $headers = @{ Authorization = "<management-password>" }
-    Invoke-RestMethod -Uri "http://<host>:29888/api/source-sync/status" -Headers $headers
-
-### Runtime status and operations
-
-| Method | Path | Purpose |
+| 操作 | 请求 | 完成判据 |
 | --- | --- | --- |
-| GET | /api/auth | Discover auth mode; no auth required |
-| GET | /api/source-sync/status | Manifest/source health, last sync, fallback state, counts |
-| GET | /api/source-sync/source-health | Per-source health details |
-| GET | /api/subscription/status | Refresh state, count, last success/error |
-| POST | /api/subscription/refresh | Request a subscription refresh |
-| GET | /api/routing/status | Routing controller status |
-| GET/PUT | /api/routing/config | Read/update routing configuration; revision guarded |
-| GET | /api/gateway/status | Gateway/TUN lifecycle and direct/proxy counters |
-| POST | /api/reload | Reload runtime configuration |
-| GET | /api/nodes | Current runtime node view |
-| GET/PUT | /api/settings | Read/update service settings |
-| GET | /api/debug | Diagnostic runtime view |
-| GET | /api/best-proxy | Select/report the best current proxy |
-| GET/POST | /api/export and /api/import | Export/import runtime data |
+| 重新探测 | `POST /api/nodes/probe-all` | 核对后续探测时间和健康结果，不把它当成下载订阅 |
+| 刷新来源 | `POST /api/subscription/refresh` | 检查刷新状态、来源错误、节点变化和转发；不要反复叠加刷新 |
+| 重载配置 | `POST /api/reload` | 核对新监听、运行快照和回滚日志；重载可能中断代理连接，不等于远程刷新 |
+| 修改设备策略 | [Local Server API](docs/local-server.md#local-server) | 传入当前版本，重读确认；凭据轮换后验证旧会话失效 |
+| 生成本地 ECH 变体 | `POST /api/connectors/config/:name/preferred-ips/refresh` | 核对新连接器、进程和流量；不等于向 MiSub 写入 |
 
-Node and connector management route families:
+写操作前确认目标、备份与回滚路径。收到 `need_reload` 时以具体接口响应为准，不把保存成功当成运行时已应用。修改或导入配置、触发维护、签出租约及云端恢复都不是只读检查。
 
-    /api/nodes/config
-    /api/nodes/config/batch-toggle
-    /api/nodes/config/batch-delete
-    /api/nodes/config/{id}
-    /api/connectors/config
-    /api/connectors/config/{id}
-    /api/connectors/config/{id}/preferred-ips/refresh
-    /api/nodes/probe-all
-    /api/nodes/traffic/stream
-    /api/nodes/{id}/...
+## 租约兼容接口
 
-Exact JSON schemas are defined by Go handlers and tests. An AI client should
-first GET the relevant resource, preserve unknown fields, and send only known
-mutation fields.
+这些接口在**管理地址**上，路径没有 `/api` 前缀。它们不接收浏览器代理流量。见 [处理器](service/base/internal/monitor/proxy_service_compat_handlers.go)。
 
-### Local Server API
+- `GET /proxy/catalog`、`GET /proxy/snapshot`、`GET /proxy/leases/{id}`：读取目录、快照和单笔租约，返回值按敏感数据处理。
+- `POST /proxy/leases/plan` 选择候选，`POST /proxy/leases/checkout` 才签出租约。结果不明确先核对快照，避免重复签出。
+- `POST /proxy/leases/report` 上报使用结果，`POST /proxy/leases/{id}/release` 释放租约。`POST /proxy/maintenance/run` 是维护操作，不能用作连通性探针。
 
-All Local Server routes are authenticated. Mutations use optimistic concurrency.
-Send expected_revision in JSON or the corresponding If-Match header. A stale
-revision returns HTTP 409:
+## 部署和交接
 
-    {
-      "error": "...",
-      "current_revision": 7,
-      "need_reload": true
-    }
+[宿主机与原生安装](docs/deployment.md) · [NAS](deploy/nas/README.md) · [云资源与恢复](docs/cloud-operations.md) · [发布验收](docs/release.md#release-checklist)
 
-| Method | Path | Main fields |
-| --- | --- | --- |
-| GET | /api/local-server/status | enabled, listen, dispatcher_ready, registry_revision, profile_count, mapping_count, provider_degraded_count, source_ip_warning |
-| GET/PUT | /api/local-server/config | Local Server config; PUT is revision guarded |
-| GET/PUT | /api/local-server/profiles/shared | PUT body profile, expected_revision |
-| GET | /api/local-server/devices | devices array |
-| GET/PUT | /api/local-server/devices/{id} | PUT display_name, expected_revision |
-| GET/PUT/DELETE | /api/local-server/devices/{id}/profile | Device profile resource |
-| PATCH | /api/local-server/devices/{id}/profile/enabled | enabled, expected_revision |
-| POST | /api/local-server/devices/{id}/profile/copy-shared | One-time copy of shared profile |
-| GET/POST | /api/local-server/ip-mappings | POST cidr, device_id, priority, enabled, expected_revision |
-| PUT/DELETE | /api/local-server/ip-mappings/{id} | Mapping fields and optional revision guard |
-
-Mutation responses use:
-
-    {
-      "revision": 8,
-      "registry_revision": 9,
-      "need_reload": false,
-      "profile_scope": "device",
-      "resource": {}
-    }
-
-### Proxy compatibility API
-
-These routes expose a provider/lease abstraction. They are not the explicit
-proxy listener.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | /proxy/catalog | Provider types, templates, strategy profiles/groups, default strategy |
-| GET | /proxy/snapshot | Instances, bindings, leases, feedback, and stats |
-| POST | /proxy/leases/plan | Probe/select a candidate without committing |
-| POST | /proxy/leases/checkout | Commit a lease; serialized checkout and initial probe |
-| POST | /proxy/leases/report | Report success, latency, failure class, route confidence |
-| GET | /proxy/leases/{id} | Read one lease |
-| POST | /proxy/leases/{id}/release | Release a lease; returns ok true |
-| POST | /proxy/maintenance/run | Expire/clean/refresh compatibility records |
-
-Plan/checkout fields include hostId, providerTypeKey, provisionMode, bindingMode,
-strategy selectors, optional preferred instance/template/group, protocol,
-ttlMinutes, and metadata. Checkout returns a lease with id, proxyUrl, host,
-port, protocol, credential fields, status, expiry, and metadata. Never log or
-persist the returned password outside a protected secret store.
-
-Initial probe may still be running. Plan/checkout can return HTTP 503 with
-INITIAL_PROXY_PROBE_PENDING; retry with bounded backoff and inspect node/source
-status before escalating.
-
-## 6. API Client Rules
-
-1. Discover auth with /api/auth; do not guess the auth form.
-2. Use explicit timeouts and bounded retries for refresh, probe, and lease calls.
-3. Treat HTTP 409 as stale revision: re-read, merge deliberately, then retry.
-4. Treat HTTP 503 INITIAL_PROXY_PROBE_PENDING as pending, not permanent failure.
-5. Redact password, token, secret, api_key, proxyUrl, cookies, and auth headers.
-6. Do not use Proxy-Authorization for management API calls.
-7. Do not equate /api/nodes availability with every node being usable.
-
-## 7. Validation Gates
-
-Run serially from the repository root before committing runtime changes:
-
-    python -m pytest -q tests
-    python -m unittest discover -s upstreams/aggregator/tests -p "test_*.py" -v
-    python scripts/check-go-format.py service/base/cmd service/base/internal
-    Set-Location service/base
-    go test -count=1 ./...
-    go vet ./...
-    Set-Location frontend
-    npm ci
-    npm run test
-    npm run lint
-    npm run build
-    Set-Location ../..
-    python scripts/validate-release-contract.py
-    git diff --check
-
-When MiSub or manifest/Cloudflare behavior changes:
-
-    Set-Location upstreams/misub
-    npm ci
-    npm run test:run
-
-Gateway read-only validation:
-
-    .\scripts\validate-transparent-gateway.ps1
-    sudo ./scripts/validate-transparent-gateway-linux.sh
-
-## 8. Live Reference Checkpoint
-
-Observed read-only on 2026-08-19; this is evidence for that deployment only:
-
-- Debian VM 192.168.15.201, hostname easyproxy-gateway.
-- Container easy-proxy-gateway, image
-  ghcr.io/aiaimimi0920/easy-proxy-monorepo-service:native-tun-20260819-candidate17.
-- Running, unless-stopped, zero restarts, not OOM-killed, host network, CAP_NET_ADMIN,
-  CAP_NET_RAW, and /dev/net/tun.
-- Explicit listener 0.0.0.0:22323; management 0.0.0.0:29888.
-- Management/auth, source-sync, subscription, routing, gateway, local-server, and
-  nodes endpoints returned HTTP 200 with configured auth.
-- Source sync was healthy, fallback inactive, with one local source, 70 manifest
-  sources, and two connector sources.
-- Subscription reported five refreshes, 139 nodes, and no last error; 32 nodes
-  were marked available in the sampled response.
-- Gateway reported applied true; easyproxy0 and policy route table 100 were present.
-- Authenticated explicit HTTP proxy traffic to Google generate_204 returned 204.
-- Four warning-level canceled outbound dial attempts appeared in the sampled 60-minute
-  logs. They were node-level failures while the service remained healthy; re-check
-  current logs before declaring an incident.
-- NAS DSM host 192.168.15.200 had easyproxy-overlay-relay running in host network
-  with no recent log lines; it is not the main .201 runtime.
-
-## 9. Change and Security Boundaries
-
-- Keep legacy repositories read-only; make EasyProxy changes here only.
-- Keep GitHub Actions for cloud/publication and root scripts for local deployment.
-- Do not restart a live container to validate a code change; use an isolated name,
-  port, config path, and data directory.
-- Do not commit graphify-out/, .memsearch/, .playwright-*, temporary archives,
-  rendered secret-bearing configs, .env, .dev.vars, or import codes.
-- Before pushing, inspect status, staged diff, remote divergence, and diff check.
-  Rebase onto current origin/main instead of overwriting remote commits.
-
-## Source Anchors
-
-- Root deployment: README.md, scripts/deploy-subproject.ps1, and
-  scripts/deploy-easyproxy.ps1.
-- Deployment/runtime schemas: topology.schema.json,
-  service/base/config.example.yaml, deploy/service/base/config.template.yaml.
-- Management routes: service/base/internal/monitor/server.go:212-255.
-- Auth: service/base/internal/monitor/server.go:1875-1922.
-- Local Server schema/routes: service/base/internal/monitor/local_server.go:32-146.
-- Dispatch protocol: service/base/internal/dispatch/server.go:53-55,280-304.
-- Gateway contract: docs/routing.md#transparent-gateway:8-92.
-- Gateway assets: deploy/gateway/debian/README.md and docker-compose.yaml.
-- CI gates: .github/workflows/validate.yml and
-  .github/workflows/reusable-validate.yml.
+交接时分别列出源码验证、镜像验证、实际实例、真实客户端这四层证据，注明仍未确认的部分。不要从历史版本、默认端口或容器的 `running` 状态推断当前转发成功。

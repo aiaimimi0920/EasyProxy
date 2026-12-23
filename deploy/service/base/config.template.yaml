@@ -1,6 +1,6 @@
 # Optional Claude domain pinning (disabled until an approved node is configured).
 # Matching domains use this exact member only; failure never selects DIRECT or another node.
-# See docs/claude-domain-route.md at the repository root for coverage and limitations.
+# See docs/routing.md#claude-domain-route at the repository root for coverage and limitations.
 claude_route:
   enabled: false
   # Also pins shared GitHub/npm/storage/telemetry hosts for ALL applications.
@@ -8,11 +8,11 @@ claude_route:
   node_tag: ""
   node_fingerprint: ""
 
-# EasyProxy monorepo deployment template.
-# This template follows the current EasyProxy config schema.
-# The migrated real runtime config lives in config.yaml (git-ignored).
-# Default ports are intentionally shifted away from the legacy source
-# deployment so both stacks can run side-by-side during migration.
+# Docker bootstrap template, not the Go defaults or the live configuration.
+# Hybrid publishes a pool and per-node ports. Set credentials and restrict host
+# port bindings before exposing them. For Local Server use pool + mixed instead.
+# To access management through a Docker port mapping, configure a non-loopback
+# container listen address AND a strong password. Restrict the host bind too.
 
 mode: hybrid
 log_level: info

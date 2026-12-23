@@ -9,6 +9,12 @@ import (
 	"easy_proxies/internal/config"
 )
 
+func (m *Manager) enterIdle(newCfg *config.Config) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	return m.enterIdleLockedWithEphemeralNodes(newCfg, nil, false)
+}
+
 func TestEnterIdleCommitsLastAppliedStateAfterLifecycleCompletion(t *testing.T) {
 	events := []string{}
 	oldCfg := &config.Config{Mode: "pool", Nodes: []config.NodeConfig{{Name: "old"}}}

@@ -111,3 +111,52 @@ func TestManifestRetryCancellation(t *testing.T) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
+
+func TestManifestFailureRedactsLogAndStatusButPreservesStage(t *testing.T) {
+	cfg := &config.Config{SourceSync: config.SourceSyncConfig{
+		Enabled: true, ManifestURL: "https://manifest.invalid/private-path?key=private-query",
+		ManifestToken: "private-token", RequestTimeout: 5 * time.Second,
+	}}
+	logger := &capturedConnectorLogger{}
+	m := New(cfg, nil)
+	defer m.Stop()
+	m.logger = logger
+	m.refreshReloader = &fakeRefreshReloader{}
+	calls := 0
+	m.httpClient.Transport = connectorRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return nil, manifestTimeoutError{}
+		}
+		return nil, errors.New("private-transport-detail")
+	})
+	m.doRefresh()
+	logs := strings.Join(logger.lines, "\n")
+	if calls != 2 || !strings.Contains(logs, "retrying (1/2) after ") || !strings.Contains(logs, "fetch manifest: network timeout") {
+		t.Fatalf("missing retry stage or unexpected attempt count: %d, %s", calls, logs)
+	}
+	for _, text := range []string{logs, m.Status().LastError, m.SourceSyncStatus().LastError} {
+		if strings.Contains(text, "private-") || strings.Contains(text, "manifest.invalid") || !strings.Contains(text, "fetch manifest: request failed") {
+			t.Fatalf("unsafe or missing manifest error: %q", text)
+		}
+	}
+}
+
+func TestManifestBodyAndRequestErrorsNeverRenderInput(t *testing.T) {
+	cfg := &config.Config{}
+	m := &Manager{ctx: context.Background(), logger: defaultLogger{}, httpClient: &http.Client{
+		Transport: connectorRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(errors.New("private-body-detail")))}, nil
+		}),
+	}}
+	for raw, stage := range map[string]string{
+		"https://manifest.invalid/private-%zz": "create manifest request",
+		"https://manifest.invalid/private-ok":  "decode manifest",
+	} {
+		cfg.SourceSync.ManifestURL = raw
+		_, err := m.fetchManifestSources(cfg)
+		if err == nil || !strings.HasPrefix(err.Error(), stage+": ") || strings.Contains(err.Error(), "private-") {
+			t.Fatalf("unexpected %s error: %v", stage, err)
+		}
+	}
+}

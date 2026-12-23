@@ -87,5 +87,3 @@ func buildTrojanOptions(u *url.URL, skipCertVerify bool) (option.TrojanOutboundO
 
 	return opts, nil
 }
-
-// vmessJSON represents the JSON structure of a VMess URI

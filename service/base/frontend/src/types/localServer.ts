@@ -33,7 +33,7 @@ export interface ForwardingProfile {
   }
 }
 
-export interface ProviderStatus {
+interface ProviderStatus {
   degraded: boolean
   last_error?: string
   updated_at?: string

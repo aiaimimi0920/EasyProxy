@@ -10,6 +10,8 @@ import (
 	"easy_proxies/internal/config"
 )
 
+// BeginReloadIntent blocks hot updates before a reload caller captures its target.
+// Nested intents let an outer refresh span the inner reload transaction.
 func (rc *RoutingController) BeginReloadIntent(_ context.Context) error {
 	rc.operationMu.Lock()
 	rc.mu.Lock()

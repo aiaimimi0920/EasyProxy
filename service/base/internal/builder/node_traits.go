@@ -181,5 +181,3 @@ func usesThreeLabelSuffix(value string) bool {
 		return false
 	}
 }
-
-// printProxyLinks prints all proxy connection information at startup

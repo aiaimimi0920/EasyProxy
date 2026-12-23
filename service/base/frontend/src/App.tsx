@@ -231,7 +231,7 @@ function App() {
   if (authState === 'loading') {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-base-200 gap-4">
-        <span className="text-2xl font-black text-primary">Easy Proxies</span>
+        <span className="text-2xl font-black text-primary">EasyProxy</span>
         <span className="loading loading-spinner loading-lg text-primary"></span>
       </div>
     )
@@ -266,7 +266,7 @@ function App() {
           </div>
           <div>
             <div className="font-black text-lg text-base-content tracking-tight leading-none mb-1">
-              Easy Proxies
+              EasyProxy
             </div>
             <div className="text-[11px] font-medium text-base-content/40 tracking-wider uppercase">
               Dashboard

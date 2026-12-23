@@ -1,92 +1,13 @@
-# Contributing
+# 参与 EasyProxy 开发
 
-The root repository owns product integration, deployment, documentation, and
-release validation. The three upstream-derived modules are public submodules.
-Changes to their source land in the corresponding maintained fork first; a
-second root pull request updates the verified pointer.
+先按 [README](README.md#quick-start) 启动本机服务，再按 [开发指南](docs/development.md#development-standard) 选择要修改的组件。只修本地服务不需要云账号，也不要拿正在运行的部署做实验。
 
-Clone with `--recurse-submodules`, or run
-`git submodule update --init --recursive` in an existing checkout.
+## 提交问题
 
-## Where To Change Code
+写清版本或提交、操作系统、运行方式、复现步骤、预期和实际结果。代理故障请注明入口协议、节点数和失败阶段：认证、选点、连接上游或访问目标。只贴脱敏后的最小配置和日志，不要附完整订阅、令牌、数据库、私钥或导入码。安全相关信息先看 [安全边界](docs/security.md)。
 
-- `service/base`
-  - main EasyProxy runtime
-- `upstreams/misub`
-  - submodule from `aiaimimi0920/MiSub`
-- `upstreams/aggregator`
-  - submodule from `aiaimimi0920/aggregator`
-- `upstreams/ech-workers`
-  - submodule from `aiaimimi0920/ech-workers`
-- `workers/ech-workers-cloudflare`
-  - self-owned Cloudflare-side ECH Worker
-- `deploy`
-  - deployment templates and helper scripts
-- `docs`
-  - repository-level architecture, migration, and operator-facing guidance
+## 提交改动
 
-## Pull Request Expectations
-
-1. Keep changes scoped to the module you are working on.
-2. Update documentation when behavior, layout, or deployment flow changes.
-3. Never commit secrets, runtime state, generated local config, or private
-   deployment files.
-4. Never commit source changes from a detached submodule checkout directly in
-   the root pull request.
-5. For a submodule update, link the fork pull request, official upstream commit
-   or comparison, fork validation, root validation, and rollback commit.
-6. Update only one upstream pointer per pull request unless a tested
-   cross-module contract requires an atomic root change.
-
-## Validation
-
-Minimum regression checks for repository-level changes:
-
-```powershell
-python -m pytest -q tests
-python -m unittest discover -s "upstreams/aggregator/tests" -p "test_*.py" -v
-```
-
-For `service/base`:
-
-```powershell
-Set-Location service/base/frontend
-npm run build
-
-Set-Location ..
-go build -tags "with_utls with_quic with_grpc with_wireguard with_gvisor" -o easy-proxy ./cmd/easy_proxies
-```
-
-For `upstreams/misub`:
-
-```powershell
-Set-Location upstreams/misub
-npm ci
-npm run test:run
-npm run build
-```
-
-For `upstreams/aggregator` and `upstreams/ech-workers`:
-
-- follow the upstream-native validation flow documented in their own READMEs
-- keep local patches narrow and easy to identify
-- run `go test ./...` for `upstreams/ech-workers`
-
-For the complete fork-to-root procedure, use `docs/development.md#upstream-sync` and the
-upstream-sync pull request template.
-
-For deployment changes:
-
-- update the corresponding notes under `deploy/`
-- update the corresponding private operator notes under `AIRead` outside this
-  repository when needed
-- if the change affects release or publish flow, check `docs/release.md#release-checklist`
-- if the change affects GitHub-hosted deployment or secret usage, update
-  `docs/security.md#github-secrets`
-- if the change affects import-code/bootstrap flow, update
-  `docs/deployment.md#service-base-config-distribution`
-
-## Commit Style
-
-Small, focused pull requests are preferred. If a change spans multiple modules,
-call that out explicitly in the PR summary.
+1. 一个 PR 聚焦一个问题。涉及多个组件时说明接口变化、兼容性和回滚方式。上游子模块先在对应 Fork 修改，再按 [同步流程](docs/development.md#upstream-sync) 更新锁定的提交。
+2. 用回归测试说明行为，修改控制台时同时更新嵌入资源。文档中区分程序默认值、模板选择和历史部署结果。
+3. 运行 [对应组件的验证](docs/development.md#verification)，检查 `git diff --check`、差异与未跟踪文件。PR 中列出实际测试结果和未覆盖环境；不要把模拟结果写成生产验收。

@@ -61,5 +61,3 @@ func (s *sqliteStore) UpdateSubscriptionStatus(ctx context.Context, status *Subs
 	)
 	return err
 }
-
-// ===================== Lifecycle =====================

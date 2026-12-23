@@ -25,10 +25,6 @@ func upstreamProxyError(outbound adapter.Outbound, cause error) error {
 	return cause
 }
 
-func (p *poolOutbound) recordFailure(member *memberState, network string, cause error, destination string) {
-	p.recordFailureWithSource(member, network, cause, destination, "pool_dial")
-}
-
 func (p *poolOutbound) observeFailureLog(source, memberTag, destination string, cause error, allowCoalesce bool) monitor.ConnLogDecision {
 	allowCoalesce = allowCoalesce && monitor.ClassifyConnectionError(cause) != monitor.ConnErrorOther
 	if p.monitor != nil {
@@ -96,7 +92,9 @@ func (p *poolOutbound) observeDialBudgetExceeded(member *memberState, destinatio
 	}
 }
 
-func (p *poolOutbound) recordFailureWithSource(member *memberState, network string, cause error, destination, source string) {
+// Return the same classified error we recorded so dispatch can distinguish a
+// proxy CONNECT 407 from an unrelated destination or non-HTTP auth error.
+func (p *poolOutbound) recordFailureWithSource(member *memberState, network string, cause error, destination, source string) error {
 	cause = upstreamProxyError(member.outbound, cause)
 	label, target, category := monitor.SafeDiagnosticMember(member.tag), monitor.SafeDiagnosticTarget(destination), monitor.ClassifyConnectionError(cause)
 	if member.shared == nil {
@@ -104,7 +102,7 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 		if decision.Emit {
 			p.logger.Warn("proxy ", label, " failure (no shared state)", monitor.FormatSuppressedSuffix(decision.Suppressed), ": ", category)
 		}
-		return
+		return cause
 	}
 
 	if !errors.Is(cause, monitor.ErrUpstreamAuthenticationRequired) {
@@ -132,7 +130,7 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 						category,
 					)
 				}
-				return
+				return cause
 			}
 		}
 
@@ -162,7 +160,7 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 					)
 				}
 				p.verifySingleDestMemberHealth(registry, member, network, cause, destination)
-				return
+				return cause
 			}
 		}
 	}
@@ -171,7 +169,7 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 	isAuthErr := errors.Is(cause, monitor.ErrUpstreamAuthenticationRequired)
 	decision := p.observeFailureLog(source, member.tag, destination, cause, !blacklisted && !isAuthErr)
 	if !decision.Emit {
-		return
+		return cause
 	}
 	suffix := monitor.FormatSuppressedSuffix(decision.Suppressed)
 	if blacklisted {
@@ -179,6 +177,7 @@ func (p *poolOutbound) recordFailureWithSource(member *memberState, network stri
 	} else {
 		p.logger.Warn("proxy ", label, " failure ", failures, "/", p.options.FailureThreshold, suffix, ": ", category)
 	}
+	return cause
 }
 
 func (p *poolOutbound) recordSuccess(member *memberState, network, destination string) {
@@ -247,6 +246,3 @@ func (p *poolOutbound) makeReleaseFunc(member *memberState) func() {
 		}
 	}
 }
-
-// httpProbe performs an HTTP probe through the connection and measures unified
-// delay using the same warm keep-alive request semantics as Mihomo URLTest.

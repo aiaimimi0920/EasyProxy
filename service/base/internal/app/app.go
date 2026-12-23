@@ -149,13 +149,8 @@ func RunWithContext(ctx context.Context, cfg *config.Config) error {
 	// refresh loop checks config state to decide when to actually refresh.
 	subMgr.Start()
 
-	// ── 6b. Start the smart dispatch entry (opt-in via routing.enabled). When
-	// disabled this is a no-op and the plain pool inbound keeps serving all
-	// traffic exactly as before. When enabled the dispatcher takes over the
-	// proxy entry, performing rule-based splitting + strategy node selection
-	// while sharing the same underlying pool. The controller also lets the
-	// management API hot-apply rule/strategy edits and coordinates dispatcher
-	// topology transactionally around future box reloads.
+	// Local Server keeps its dispatcher even in idle mode. Legacy routing
+	// starts only with an active box and can use a separate listener.
 	routingCtl := NewRoutingController(ctx, boxMgr, WithProfileRuntime(profileMgr))
 	defer routingCtl.Stop()
 	boxMgr.AddReloadLifecycleListener(routingCtl)

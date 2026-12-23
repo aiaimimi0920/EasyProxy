@@ -2,12 +2,22 @@
 
 ## 适用范围
 
-本文按主题集中维护相关合同，按目录查阅；不包含后续阶段计划。
+先区分服务本地认证、部署环境变量和远端资源权限。只运行本机服务不需要 GitHub 或 Cloudflare 凭据。
 
 ## 目录
 
+- [本地访问控制](#local-auth)
 - [GitHub 变量与凭据](#github-secrets)
 - [凭据与权限边界](#secrets-and-permissions)
+
+<a id="local-auth"></a>
+
+## 本地访问控制
+
+- `management` 默认监听 `127.0.0.1:29888`。密码为空时受保护接口也会直接放行，因此启用管理服务并绑定非回环地址必须设置密码。回环地址也不要通过反向代理无认证地转发出去。
+- 普通模式的管理认证不能保护代理端口。按使用的入口分别配置 `listener`、`multi_port` 认证和防火墙。在容器中还要限制宿主机发布地址、同网段容器和外部网络访问。
+- [Local Server](local-server.md#local-server) 共用代理与管理凭据。设备标识用于选择策略，不是额外的权限隔离；只向可信设备分发。轮换后重新登录，勿记录旧密码、新密码或会话。
+- [认证代码](../service/base/internal/monitor/server_auth.go) 支持管理会话和服务间密码认证。内网 HTTP 不会自动加密，跨不可信网络必须保护传输。日志分享前检查订阅 URL、节点 URI、请求头、导入码和配置快照，不要只替换 `password` 字段。
 
 <a id="github-secrets"></a>
 

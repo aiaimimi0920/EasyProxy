@@ -154,6 +154,3 @@ func (m *Manager) ClearNodes() {
 	defer m.mu.Unlock()
 	m.nodes = make(map[string]*entry)
 }
-
-// Register ensures a node is tracked and returns its entry. Monitoring state is
-// preserved across reloads only when both the tag and non-empty URI are stable.

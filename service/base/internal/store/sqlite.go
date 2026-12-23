@@ -303,5 +303,3 @@ func (s *sqliteStore) CountNodes(ctx context.Context, filter NodeFilter) (int64,
 	err := s.conn().QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err
 }
-
-// ===================== Node stats =====================

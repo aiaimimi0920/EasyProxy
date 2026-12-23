@@ -75,16 +75,16 @@ func TestUpdateAllSettingsPropagatesSkipCertVerifyToManager(t *testing.T) {
 		SkipCertVerify:                true,
 	}
 
-	if err := s.updateAllSettings(req); err != nil {
-		t.Fatalf("updateAllSettings() error = %v", err)
+	if _, err := s.updateAllSettingsWithReload(req); err != nil {
+		t.Fatalf("updateAllSettingsWithReload() error = %v", err)
 	}
 	if !mgr.SkipCertVerify() {
 		t.Fatal("expected manager skip_cert_verify to update immediately")
 	}
 
 	req.SkipCertVerify = false
-	if err := s.updateAllSettings(req); err != nil {
-		t.Fatalf("second updateAllSettings() error = %v", err)
+	if _, err := s.updateAllSettingsWithReload(req); err != nil {
+		t.Fatalf("second updateAllSettingsWithReload() error = %v", err)
 	}
 	if mgr.SkipCertVerify() {
 		t.Fatal("expected manager skip_cert_verify to reflect latest settings update")

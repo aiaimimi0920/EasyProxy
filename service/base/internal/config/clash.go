@@ -456,5 +456,3 @@ func buildAnyTLSURI(p clashProxy) string {
 	}
 	return u.String()
 }
-
-// RLock acquires a read lock on the config.

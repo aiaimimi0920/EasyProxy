@@ -326,6 +326,3 @@ func (m *Manager) lookupStoreNodeLocked(ctx context.Context, ref string, activeI
 	}
 	return m.store.GetNodeByName(ctx, ref)
 }
-
-// TriggerReload reloads the sing-box instance by re-reading config from disk
-// and loading nodes from the SQLite Store.

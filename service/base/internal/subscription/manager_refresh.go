@@ -10,6 +10,7 @@ import (
 	"easy_proxies/internal/config"
 )
 
+// doRefresh rebuilds runtime sources without persisting remote nodes as manual entries.
 func (m *Manager) doRefresh() {
 	if !m.refreshMu.TryLock() {
 		m.logger.Warnf("refresh already in progress, skipping")

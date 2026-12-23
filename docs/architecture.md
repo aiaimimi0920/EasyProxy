@@ -1,180 +1,48 @@
-# EasyProxy 架构与配置权威
+# EasyProxy 架构与配置来源
 
 ## 适用范围
 
-本文按主题集中维护相关合同，按目录查阅；不包含后续阶段计划。
+解释运行进程如何取得配置、组成节点池以及处理远端来源故障。只使用本地节点时不需要部署云端组件。
 
 ## 目录
 
-- [系统架构](#architecture)
-- [拓扑配置](#topology)
-- [统一来源架构](#unified-source-architecture)
+- [从进程到请求](#architecture)
+- [部署拓扑与发布清单](#topology)
+- [来源合并、刷新与回退](#unified-source-architecture)
 
 <a id="architecture"></a>
 
-## Architecture
+## 从进程到请求
 
-### Goal
+| 数据 | 由谁读取或维护 | 不负责什么 |
+| --- | --- | --- |
+| `topology.yaml` | `tools/easyproxyctl`、宿主机和云端部署脚本；密钥字段引用环境变量名 | 不在每次代理请求时解析，不替代服务 YAML |
+| 服务 YAML | `easy_proxies -config`、管理 API；容器内通常是 `/var/lib/easyproxy/config/config.yaml` | 模板只用于初始化；另配 bootstrap 时注意 [后台同步](deployment.md#service-base-config-distribution) 也可能写入 |
+| SQLite | 服务按 `database_path` 打开，保存手动节点等本地状态 | 不是可直接提交的配置模板 |
+| 远端 Manifest 与订阅 | 订阅管理器在运行时获取并构造候选节点 | 不把远端来源登记为手动节点 |
+| 实时状态 | 分流器、代理池与监控器维护健康、连接、选择和会话信息 | 配置保存成功不代表新监听已绑定或健康检查已通过 |
 
-This repository is the public monorepo for the EasyProxy stack.
+[应用入口](../service/base/internal/app/app.go) 负责组装本地存储、管理服务、代理运行时与刷新任务。读代码时按以下问题定位：
 
-### Top-Level Areas
-
-#### `service/base`
-
-The main EasyProxy runtime.
-
-Responsibilities:
-
-- management API and Web UI
-- local source ownership
-- manifest merge and fallback activation
-- connector execution and runtime materialization
-- node scoring, health checks, and export behavior
-
-#### `upstreams/misub`
-
-The upstream-tracked shared source registry and manifest center.
-
-Responsibilities:
-
-- canonical source storage with explicit `kind`
-- machine manifest endpoint for `service/base`
-- Cloudflare-first production deployment path
-- compatibility runtime for Docker / VPS
-
-`upstreams/misub` is a public submodule pinned from the maintained EasyProxy
-fork because it defines a first-class contract for `service/base`.
-
-#### `upstreams/aggregator`
-
-The upstream-tracked fallback artifact producer.
-
-Responsibilities:
-
-- crawler and batch aggregation inputs
-- published fallback subscription artifacts
-- upstream sync boundary kept separate from `service/base`
-
-#### `upstreams/ech-workers`
-
-The upstream-tracked local ECH helper runtime.
-
-Responsibilities:
-
-- local helper used by connector execution in `service/base`
-- upstream sync boundary for helper-side runtime logic
-
-#### `workers/ech-workers-cloudflare`
-
-The self-owned Cloudflare-side ECH Worker.
-
-Responsibilities:
-
-- public ECH Worker endpoint for managed connector profiles
-- custom-domain and `workers.dev` deployment target
-- Worker-side deployment code owned directly in this repository
-
-### Fork And Submodule Boundary
-
-`upstreams/misub`, `upstreams/aggregator`, and `upstreams/ech-workers` are
-public submodules pinned to commits in forks controlled by the EasyProxy
-maintainer. `workers/ech-workers-cloudflare` and `service/base` remain
-first-party root code.
-
-The root repository owns cross-module contracts, deployment automation, and
-release validation. Upstream code changes land in the corresponding fork
-first, then a root pull request updates only the verified submodule pointer.
-Aggregator has a nested public `manager` submodule, so every checkout must use
-recursive submodules.
-
-### Deployment Assets
-
-- `deploy/service/base`
-  - deployment assets for the EasyProxy runtime
-- `deploy/upstreams/misub`
-  - deployment notes for the MiSub service
-- `deploy/upstreams/aggregator`
-  - GitHub Actions + R2 publication assets
-- `deploy/upstreams/ech-workers`
-  - deployment notes for the local ECH helper
-- `workers/ech-workers-cloudflare`
-  - deployment notes for the Cloudflare Worker
-
-### Private Operator Boundary
-
-Private secrets, private deployment notes, and local runtime state do not live
-in this repository.
-
-Store private operator material outside the repository in protected storage.
-Tracked automation consumes non-secret topology, persistent service runtime
-config, environment/platform secrets, import codes, or explicit non-secret
-parameters. It must not discover credentials by scanning private archives.
+1. **运行的是哪份配置？** 先查启动参数或实际挂载。相对数据路径以配置文件目录为基准。参见 [配置选择](../service/base/README.md) 和 [容器初始化](../deploy/service/base/README.md)。
+2. **有哪些节点？** [配置加载](../service/base/internal/config/) 处理内联节点、文件与订阅；订阅列表非空时不再读取 `nodes_file`。本地手动节点和远端来源的生命周期不同。重新加载本地配置不等于重新下载订阅。
+3. **谁接收连接？** [入口判定](../service/base/internal/config/dispatch.go) 和 [构建器](../service/base/internal/builder/builder.go) 决定普通池、独立端口与分流器的关系。分流先判断目标走 DIRECT 还是 PROXY，只有后者需要 [从池中选节点](../service/base/internal/outbound/pool/)。地区是筛选条件，不为每个国家另开监听。
+4. **哪个状态可信？** `/api/nodes/config` 是配置视图，`/api/nodes` 是运行快照，`/api/routing/status` 中的 `dispatcher_ready` 表示分流器就绪。未启用分流器时应直接检查普通代理入口。重载候选失败可回滚，完整重载可能中断已有代理连接，见 [路由与重载](routing.md#smart-routing)。
 
 <a id="topology"></a>
 
-## Topology Contract
+## 部署拓扑与发布清单
 
-`topology.yaml` is the tracked, non-secret description of one EasyProxy
-deployment. Copy `topology.example.yaml` and validate it with:
+从仓库根目录执行下列只读命令，前者验证示例，后者预览资源名称。真实部署使用自己的 `topology.yaml`。
 
-```powershell
-go -C tools/easyproxyctl run ./cmd/easyproxyctl topology validate --file ../../topology.yaml
+```sh
+go -C tools/easyproxyctl run ./cmd/easyproxyctl topology validate --file ../../topology.example.yaml
+go -C tools/easyproxyctl run ./cmd/easyproxyctl topology names --file ../../topology.example.yaml
 ```
 
-### Authority Boundaries
+资源名称从 `deployment_name` 派生或由拓扑显式指定。Bootstrap 可以创建缺失资源；更新应匹配已有资源身份，不能在找不到原数据库或存储桶时悄悄创建替代品。恢复和令牌轮换使用各自的 [受保护流程](cloud-operations.md)。
 
-- `topology.yaml` owns component enablement, deterministic cloud resource
-  names, public endpoints, schedules, profiles, local access mode, and release
-  channel.
-- Environment/platform secret stores own every credential. Topology contains
-  only environment variable names.
-- Cloudflare APIs own live resource identity. A deployment manifest records the
-  observed IDs and versions but does not replace API discovery.
-- The selected runtime configuration file owns EasyProxy settings and WebUI
-  persistence. `deploy-host.ps1` defaults to `easyproxy-runtime.yaml` relative
-  to the launcher root; `scripts/deploy-easyproxy.ps1` defaults to
-  `deploy/service/base/config.yaml`. Both accept `-RuntimeConfigPath`. Topology
-  does not overwrite the selected file during ordinary updates.
-
-Runtime initialization uses `deploy/service/base/config.template.yaml` when
-the selected file is missing. An ignored legacy root `config.yaml` is not a
-second configuration authority. Ordinary deploys and topology updates preserve
-the selected runtime file.
-
-### Deterministic Names
-
-Empty resource-name fields are derived from `deployment_name`:
-
-- `<deployment>-misub-pages`
-- `<deployment>-misub-d1`
-- `<deployment>-ech-worker`
-- `<deployment>-artifacts`
-
-Names are normalized and hash-suffixed when truncation is required. Explicit
-names must still satisfy the public resource-name contract.
-
-### Update Safety
-
-- Bootstrap reuses an exact-name resource and creates only a missing resource.
-- Update requires every enabled resource to exist and never creates a
-  replacement database or bucket.
-- A topology/API identity mismatch stops the update.
-- Manifests contain no resolved secret values and carry a checksum.
-
-### Lifecycle Ownership
-
-Ordinary deployment must not introduce a second runtime-config writer.
-An explicit runtime snapshot is a distribution tool, not an update authority.
-`easyproxyctl` owns topology validation, resource naming, reconciliation rules,
-and deployment-manifest integrity. Provider scripts and workflows call that
-contract; they must not implement a second naming or create-on-update policy.
-
-### Deployment Manifest
-
-Build a secret-free manifest after resources and immutable images have been
-resolved. Source commits are collected from Git automatically; explicit
-overrides support source-less release jobs:
+**部署清单和节点 Manifest 是两种文件。** `easyproxyctl manifest build` 记录启用的组件、提交、资源 ID、镜像摘要、拓扑哈希和校验信息，不打包解析后的密钥。示例中的 ID、镜像和摘要必须替换为真实部署结果：
 
 ```powershell
 go -C tools/easyproxyctl run ./cmd/easyproxyctl manifest build `
@@ -185,155 +53,32 @@ go -C tools/easyproxyctl run ./cmd/easyproxyctl manifest build `
   --output ../../deployment-manifest.json
 ```
 
-Only enabled components/resources are emitted. The manifest records component
-selection, root and recursive submodule commits, supplied provider IDs, supplied
-immutable image references, workflow run, topology hash, and its own checksum.
-
 <a id="unified-source-architecture"></a>
 
-## Unified Source Architecture
+## 来源合并、刷新与回退
 
-### Purpose
+MiSub 按 Profile 提供来源列表。Aggregator 可以发布另一个订阅地址，供本机在 Manifest 失败时使用；它不是必经中间层。回退地址配置在本机的 `source_sync.fallback_subscriptions`，不能只保存在故障时无法访问的 MiSub 中。
 
-This document defines the unified-source model for the EasyProxy monorepo. The
-goal is to let `upstreams/misub`, `service/base`, and `upstreams/aggregator`
-cooperate without collapsing all inputs into a single legacy URL heuristic.
+### 一轮同步会使用哪些来源？
 
-### Source Taxonomy
+[来源快照](../service/base/internal/subscription/source_snapshot.go) 先收集本地来源，再根据本轮请求结果选择分支。下表说的是来源，不是最终通过健康检查的节点数。
 
-The canonical source model uses the following fields:
+| 条件 | 本轮输入 |
+| --- | --- |
+| `source_sync.enabled` 关闭或 `manifest_url` 为空 | 仅本地；不激活回退订阅 |
+| Manifest 成功 | 本地 + 远端已启用且输入非空的来源；不追加回退订阅 |
+| Manifest 失败 | 本地 + 配置的回退订阅；状态仍报告失败 |
+| 失败且没有本地或回退来源可替换 | 维持已发布节点和对应连接器进程，避免故障清空旧池 |
 
-- `id`
-- `kind`
-- `name`
-- `enabled`
-- `group`
-- `notes`
-- `input`
-- `options`
+成功返回空列表与请求失败不同。远端恢复后会退出回退分支，成功的清单可以正常移除不再需要的连接器。
 
-The manifest contract also allows auxiliary probe metadata for operator feedback:
-
-- `probe_status`
-- `detected_kind`
-- `last_probe_at`
-- `probe_message`
-- `probe_input`
-
-The manifest contract defines three kinds:
-
-- `subscription`
-  - `input` is an `http://` or `https://` subscription URL
-- `proxy_uri`
-  - `input` is a normalized direct proxy URI such as `vmess://`,
-    `vless://`, `trojan://`, `ss://`, `socks5://`, or `http://`
-  - bare residential inputs such as `user:pass@host:port` normalize to
-    `http://user:pass@host:port`
-- `connector`
-  - used by `upstreams/misub` to carry connector metadata such as `ECH Worker`
-    or provider-backed runtime sources like `ZenProxy`
-  - currently executed locally by `service/base` when
-    `connector_type = ech_worker` or `connector_type = zenproxy_client`
-
-### Layer Responsibilities
-
-#### `upstreams/aggregator`
-
-- accepts subscription-oriented upstream sources
-- produces standard subscription artifacts
-- acts as the fallback artifact producer
-- is not a generic source registry
-
-#### `upstreams/misub`
-
-- is the global source registry
-- is deployed with Cloudflare Pages + D1 as the primary production path
-- stores `subscription`, `proxy_uri`, and `connector` entries with explicit
-  `kind`
-- the legacy discovery sync consumes a source list and re-probes it inside
-  MiSub; it must not use a public URL for the private SBA source cache
-- maintains a dedicated stable source bound to the Aggregator stable manifest
-- maintains `aggregator-global` as the managed public profile seeded by the
-  stable source and able to retain deployment-managed runtime proxy URIs plus
-  configured connector references
-- keeps ordinary `/sub` output behavior for normal clients
-- exposes a machine-facing manifest endpoint for `service/base`
-
-#### `service/base`
-
-- is the local execution plane and final proxy exit
-- keeps local sources under local operator control
-- merges local sources with `upstreams/misub` manifest sources at runtime
-- activates aggregator fallback subscriptions only when the manifest fetch
-  fails
-- executes supported manifest connectors locally and materializes them into
-  local proxy URIs before reload
-- supports source-sync-only bootstrap so a pure manifest/connector deployment
-  can start even before any local seed nodes exist
-
-### Allowed Inputs By Layer
-
-- `upstreams/aggregator`
-  - `subscription`
-- `upstreams/misub`
-  - `subscription`
-  - `proxy_uri`
-  - `connector` metadata such as `ECH Worker`
-- `service/base`
-  - local `subscription`
-  - local `proxy_uri`
-  - remote `subscription`, `proxy_uri`, and supported `connector` sources from
-    `upstreams/misub` manifest
-  - fallback `subscription` from `upstreams/aggregator`
-
-This intentional overlap is part of the design:
-
-- adding a source in `upstreams/misub` affects all `service/base` consumers
-- adding a source in `service/base` affects only the local runtime
-- adding a source in `upstreams/aggregator` keeps a fallback subscription
-  artifact available even when `upstreams/misub` is down
-
-### Runtime Merge Contract
-
-Runtime precedence in `service/base` is:
-
-1. local
-2. `upstreams/misub` manifest
-3. `upstreams/aggregator` fallback
-
-Dedupe is based on normalized `(kind, input)`.
-
-Remote manifest sources and fallback sources are runtime-only sources:
-
-- they do not overwrite the local persistent node store
-- they are rebuilt on each sync cycle
-- fallback sources deactivate automatically after manifest recovery
-- when `source_sync.request_timeout` is at least 30 seconds, the first
-  manifest GET leaves 15 seconds of the total budget for backoff and retries.
-  This includes time spent reading a stalled body. Only timeouts are retried,
-  at most twice; HTTP status and JSON validation failures are not retried.
-- if manifest refresh fails and no local or fallback sources can replace it,
-  the already published nodes and their connector processes stay active. The
-  status still reports the manifest failure; a successful manifest can remove
-  those connectors normally.
+- 本地连接器必须启用且不是 `template_only`。已知 `kind` 优先，未知类型再根据输入推断，不靠展示名判断。HTTP(S) 既可能是订阅也可能是代理，建议明确指定 `subscription` 或 `proxy_uri`。
+- [来源去重](../service/base/internal/subscription/sources.go) 对普通来源使用归一化的 `(kind, input)`；`connector` 还纳入选项的 JSON 指纹。同一服务地址、不同连接参数不能只凭 URL 合并。
+- `subscription_refresh` 和 `source_sync` 默认都关闭，默认周期分别为 `24h` 和 `1h`。[调度器](../service/base/internal/subscription/manager_scheduler.go) 在启用且有对应来源的订阅刷新和来源同步之间选择较短周期。本地活动连接器也能触发调度；没有指定可用周期时回到 `1h`。不要把连接器启动超时、单次请求预算和刷新间隔当成同一个参数。
 
 ### MiSub Manifest v1
 
-`upstreams/misub` exposes:
-
-- `GET /api/manifest/:profileId`
-
-Auth contract:
-
-- `Authorization: Bearer <MANIFEST_TOKEN>`
-
-Storage stance:
-
-- Cloudflare production defaults to D1
-- KV remains compatibility / migration only
-- Docker / VPS compatibility uses SQLite with the same serialized source model
-
-Response shape:
+使用 `GET /api/manifest/:profileId` 和 `Authorization: Bearer <MANIFEST_TOKEN>` 获取机器清单。Profile 可使用存储 ID 或 `customId`；普通订阅入口 `/sub` 不替代这份清单。响应示例：
 
 ```json
 {
@@ -360,115 +105,14 @@ Response shape:
 }
 ```
 
-Current manifest behavior:
+消费者要求 HTTP 200 和 `success: true`，读取响应体时使用 2 MiB 的限制；示例中的 `version` 不等于客户端强制版本协商。清单可能含上游凭据，不能当作公开部署清单发布。
 
-- selected `subscription` sources are emitted directly
-- selected `proxy_uri` sources are emitted directly
-- selected `connector` sources are also emitted, including
-  `options.connector_type` and `options.connector_config`
-- downstream runtime execution is currently implemented in `service/base` for
-  `connector_type = ech_worker` and `connector_type = zenproxy_client`
+### 超时、重试与脱敏
 
-`zenproxy_client` connector contract:
+`source_sync.request_timeout` 默认 `15s`，覆盖请求、读响应体、退避和重试。总预算至少 `30s` 时，第一次 GET 给后续尝试留出 `15s`，包括响应头已到但正文停滞的情况。**仅超时且仍有预算时才重试**，最多额外两次，退避 `1s`、`2s`。HTTP 状态异常、无效响应和主动取消不会因此重试。重试警告记录尝试耗时和失败阶段；Manifest I/O 错误在日志与刷新 `last_error` 中不保留 URL 或原始错误文本。
 
-- `input` points at the ZenProxy server base URL or direct fetch endpoint
-- `options.connector_config.api_key` stores the ZenProxy user API key
-- optional filters such as `count`, `country`, `type`, `proxy_id`, `chatgpt`,
-  `google`, `residential`, and `risk_max` are forwarded to
-  `/api/client/fetch`
-- `service/base` converts each returned sing-box outbound into a runtime proxy
-  URI and treats the result as ephemeral manifest-origin nodes
+### 连接器与独立引导池
 
-When a provider is reachable only through the existing healthy pool, operators
-may add its exact runtime source reference to `pool.detour_source_refs`, for
-example `manifest:conn_zenproxy_primary`. EasyProxy then:
+`options.connector_type` 和 `options.connector_config` 描述连接方式。`ech_worker` 在本机管理客户端进程，远端 Worker 另行部署。`zenproxy_client` 使用 `input` 指向服务地址或获取端点，按配置向 `/api/client/fetch` 请求出站，转换为本轮节点；其 `api_key` 不应出现在样例或日志中。
 
-- leaves matching HTTP proxy nodes on direct dialing
-- dials matching non-HTTP nodes through an internal `proxy-bootstrap` pool
-- excludes every node from the matching source, including its HTTP nodes, from
-  that bootstrap pool so the chain cannot recurse into the same provider
-- rejects the candidate configuration if a detoured node exists but there is no
-  independent bootstrap member
-
-An absent or empty list preserves direct dialing for every source. This is an
-explicit NAS/egress compatibility control, not an automatic rewrite based on a
-provider display name or a transient health result.
-
-Profile lookup accepts either:
-
-- the stored profile `id`
-- the profile `customId`
-
-`/sub` remains the ordinary client-facing subscription endpoint.
-
-### Normalization Rules
-
-- `http://user:pass@host:port` is a `proxy_uri`, not a `subscription`
-- bare `user:pass@host:port` is normalized to `http://user:pass@host:port`
-- `socks5://user:pass@host:port` remains `proxy_uri`
-- local `subscriptions[]` in `service/base` remain local `subscription` sources
-- local `nodes[]`, `nodes_file`, and manual nodes in `service/base` remain
-  local `proxy_uri` sources
-
-### Ambiguous HTTP(S) Sources
-
-`kind` remains the primary classification field.
-
-For ambiguous `http(s)` sources, `upstreams/misub` uses a best-effort probe as a
-helper:
-
-- if the input shape already clearly looks like a direct HTTP(S) proxy,
-  `upstreams/misub` skips the network probe and records a structural hint
-- otherwise `upstreams/misub` attempts one fetch
-- if the response looks like a subscription payload, it records
-  `detected_kind = subscription`
-- if the response behaves like a proxy entrypoint, it records
-  `detected_kind = proxy_uri`
-- if the request fails or the response is still ambiguous, it records an
-  inconclusive status
-
-Important boundary:
-
-- probe metadata is advisory only
-- probe metadata must not auto-rewrite the saved `kind`
-- operators may keep a manually chosen `kind` even when the probe disagrees
-- save flows may refresh probe metadata automatically when the source input
-  changes
-- edit modals expose a manual "re-probe" action so operators can refresh probe
-  metadata without saving unrelated edits
-- list views also expose one-click and batch re-probe actions for already-saved
-  sources
-- re-probe actions update local operator data and should be followed by a
-  normal save when persistence is desired
-
-### Fallback Contract
-
-`upstreams/aggregator` produces one canonical R2-backed subscription artifact
-per fallback profile.
-
-Canonical public fallback shape:
-
-- `<aggregator-public-base>/subs/effective.txt`
-
-The operator-specific base URL comes from topology. Publication writes
-`manifests/stable.json` last and retains the previous version under
-`last-known-good/`; see [`cloud-operations.md#aggregator-publication`](cloud-operations.md#aggregator-publication).
-
-Ownership rule:
-
-- the fallback URL is configured locally in
-  `service/base.source_sync.fallback_subscriptions`
-- `upstreams/misub` does not own that fallback URL because fallback must still
-  work when `upstreams/misub` is unavailable
-
-### Current Boundary
-
-Current implemented state:
-
-- `subscription` + `proxy_uri` end-to-end support
-- `upstreams/misub` registry-level support for `connector` metadata, including
-  `ECH Worker` and `ZenProxy client providers`
-- explicit `upstreams/misub` manifest endpoint
-- `service/base` runtime merge and fallback activation
-- `service/base` local lifecycle management for `connector_type = ech_worker`
-- `service/base` remote fetch + materialization for `connector_type = zenproxy_client`
+如果某来源必须经已有代理连接，在 `pool.detour_source_refs` 指定完整来源引用，例如 `manifest:conn_zenproxy_primary`。匹配的 HTTP 代理仍直接拨号，匹配的其他节点通过 `proxy-bootstrap`。引导池排除该来源的全部节点（包括 HTTP），防止递归。存在需绕行的节点却没有独立引导成员时，构建候选失败。未配置时不自动按名称或临时健康状况改写链路。

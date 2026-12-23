@@ -75,6 +75,47 @@ class OperatorDocumentationContractTests(unittest.TestCase):
                 if relative:
                     self.assertTrue((path.parent / relative).exists(), f"{path}: {target}")
 
+    def test_quick_start_matches_loopback_only_example(self):
+        example = REPO_ROOT / "service/base/config.local.example.yaml"
+        config = yaml.safe_load(example.read_text(encoding="utf-8"))
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"cp {example.name} demo/config.yaml", readme)
+        self.assertEqual("pool", config["mode"])
+        listener = config["listener"]
+        self.assertEqual("127.0.0.1", listener["address"])
+        self.assertEqual("mixed", listener["protocol"])
+        for scheme in ("http", "socks5h"):
+            address = f"{scheme}://{listener['address']}:{listener['port']}"
+            self.assertIn(f"--proxy {address}", readme)
+        management = config["management"]
+        self.assertTrue(management["listen"].startswith("127.0.0.1:"))
+        self.assertIn(f"http://{management['listen']}/api/nodes", readme)
+        self.assertFalse(management.get("password"))
+        for field in ("nodes", "nodes_file", "subscriptions", "connectors", "extra_listeners"):
+            self.assertFalse(config.get(field), field)
+        for key in ("geoip", "dns"):
+            self.assertIs(config[key]["enabled"], False)
+        for key in ("source_sync", "gateway", "local_server"):
+            self.assertFalse(config.get(key, {}).get("enabled"), key)
+        routing = config["routing"]
+        self.assertIs(routing["enabled"], True)
+        self.assertIs(routing["use_default_rules"], False)
+        self.assertFalse(routing.get("listen"))
+        self.assertEqual("PROXY", routing["final_policy"])
+
+    def test_entry_guides_link_to_stable_anchors(self):
+        for name in ("README.md", "service/base/README.md", "deploy/service/base/README.md",
+                     "CONTRIBUTING.md", "EASYPROXY_AI_OPERATIONS.md"):
+            guide = REPO_ROOT / name
+            for target in re.findall(r"\]\(([^\s)]+)\)", guide.read_text(encoding="utf-8")):
+                if "://" in target:
+                    continue
+                relative, _, anchor = target.partition("#")
+                page = guide.parent / relative if relative else guide
+                self.assertTrue(page.exists(), f"{name}: {target}")
+                if anchor:
+                    self.assertIn(f'id="{anchor}"', page.read_text(encoding="utf-8"), target)
+
     def test_service_guide_matches_native_release_and_management_defaults(self):
         service = REPO_ROOT / "service/base"
         guide = (service / "README.md").read_text(encoding="utf-8")

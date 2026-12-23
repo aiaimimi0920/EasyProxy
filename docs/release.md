@@ -2,7 +2,7 @@
 
 ## 适用范围
 
-本文按主题集中维护相关合同，按目录查阅；不包含后续阶段计划。
+用于发布前复核源码、镜像、原生包和部署证据。日常迭代先按 [组件验证](development.md#verification) 执行。
 
 ## 目录
 
@@ -34,22 +34,26 @@ Use this checklist before publishing a tag or manually running the GHCR release 
 
 ### Validation
 
-Run or confirm the latest successful CI result for:
+逐项核对待发布提交的 CI 结果，不用其他提交的绿灯代替。以下命令在仓库根目录开始；原生包验证需要先将 `<assembled-release-dir>` 替换为实际组装目录。
 
 ```powershell
-Set-Location service/base
-python ../../scripts/check-go-format.py cmd internal
-go test -count=1 -timeout=300s ./...
-go vet ./...
+python -m pip install -r requirements-ci.txt
+python scripts/check-effective-lines.py
+python scripts/check-go-format.py service/base/cmd service/base/internal tools/easyproxyctl
+go -C tools/easyproxyctl test -count=1 ./...
+go -C tools/easyproxyctl vet ./...
 
-Set-Location frontend
+Set-Location service/base/frontend
 npm ci
 npm run test
 npm run lint
 npm run build
 
 Set-Location ../../..
+go -C service/base test -count=1 -timeout=300s ./...
+go -C service/base vet ./...
 python -m pytest -q tests
+python -m unittest discover -s upstreams/aggregator/tests -p "test_*.py" -v
 python scripts/validate-release-contract.py
 python scripts/build-native-release-manifest.py --directory <assembled-release-dir> --verify
 git diff --check

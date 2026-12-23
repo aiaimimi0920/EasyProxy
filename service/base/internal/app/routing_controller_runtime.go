@@ -220,6 +220,3 @@ func (rc *RoutingController) closeGeoLocked() {
 		rc.geo = nil
 	}
 }
-
-// RoutingStatus implements monitor.RoutingReporter for the /api/routing/status
-// endpoint, reporting live dispatcher + sticky state.

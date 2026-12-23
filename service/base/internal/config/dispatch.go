@@ -22,16 +22,14 @@ func (c *Config) RoutingUseDefaultRules() bool {
 	return *c.Routing.UseDefaultRules
 }
 
-// DispatchListen returns the host:port the smart dispatch entry should bind when
-// routing is enabled. An explicit routing.listen wins; otherwise the dispatcher
-// takes over the plain listener's host:port (route A — it becomes the default
-// proxy entry). This is the single source of truth shared by the builder (to
-// decide whether to drop the pool inbound) and app wiring (to start the server).
+// DispatchListen prefers an enabled Local Server's explicit address, then
+// routing.listen, then the primary listener. DispatchOwnsPrimaryInbound decides
+// separately whether the plain pool inbound must be omitted.
 func (c *Config) DispatchListen() string {
 	if c == nil {
 		return ""
 	}
-	if c != nil && c.LocalServer.Enabled {
+	if c.LocalServer.Enabled {
 		if listen := strings.TrimSpace(c.LocalServer.Listen); listen != "" {
 			return listen
 		}
@@ -106,6 +104,3 @@ func (c *Config) ConnectorRuntimeEnabled() bool {
 	}
 	return *c.SourceSync.ConnectorRuntime.Enabled
 }
-
-// loadNodesFromFile reads a nodes file where each line is a proxy URI
-// Lines starting with # are comments, empty lines are ignored

@@ -273,5 +273,3 @@ func (s *sqliteStore) GetAllNodeStats(ctx context.Context) (map[int64]*NodeStats
 	}
 	return result, rows.Err()
 }
-
-// ===================== Timeline =====================

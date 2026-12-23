@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+// CurrentVersion returns the current schema version.
+func CurrentVersion(db *sql.DB) (int, error) {
+	// Check if schema_migrations table exists
+	var count int
+	err := db.QueryRow(`
+		SELECT COUNT(*) FROM sqlite_master
+		WHERE type='table' AND name='schema_migrations'
+	`).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	if count == 0 {
+		return 0, nil
+	}
+
+	var version int
+	err = db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&version)
+	return version, err
+}
+
 func TestMigration4PreservesExistingRows(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "data.db")

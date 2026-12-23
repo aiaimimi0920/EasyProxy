@@ -1,2 +1,6 @@
 # 精确哈希校验的 Linux 依赖锁在所有 checkout 中保持同一字节序列。
 .sba/requirements-linux.lock text eol=lf
+
+# Vite 在入口中注入 LF 脚本标签，源文件和嵌入页统一换行。
+service/base/frontend/index.html text eol=lf
+service/base/internal/monitor/assets/index.html text eol=lf

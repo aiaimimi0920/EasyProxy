@@ -9,16 +9,7 @@ import (
 	"easy_proxies/internal/outbound/pool"
 )
 
-func (m *Manager) enterIdle(newCfg *config.Config) error {
-	m.reloadMu.Lock()
-	defer m.reloadMu.Unlock()
-	return m.enterIdleLocked(newCfg)
-}
-
-func (m *Manager) enterIdleLocked(newCfg *config.Config) error {
-	return m.enterIdleLockedWithEphemeralNodes(newCfg, nil, false)
-}
-
+// enterIdleLockedWithEphemeralNodes retires the box when no enabled nodes remain.
 func (m *Manager) enterIdleLockedWithEphemeralNodes(
 	newCfg *config.Config,
 	ephemeralNodes []config.NodeConfig,

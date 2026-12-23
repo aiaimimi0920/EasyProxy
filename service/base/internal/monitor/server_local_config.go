@@ -323,6 +323,3 @@ func validateLocalServerListen(listen string) error {
 	}
 	return nil
 }
-
-// handleSubscriptionStatus returns the current subscription refresh status.
-// Works even when subRefresher is nil by reading config directly.

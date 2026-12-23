@@ -13,7 +13,7 @@ import (
 func TestNormalizeLocalServerMigratesCanonicalCredential(t *testing.T) {
 	cfg := localServerNormalizeConfig()
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalizeInternal(false); err != nil {
 		t.Fatalf("normalize returned error: %v", err)
 	}
 
@@ -43,14 +43,14 @@ func TestNormalizeLocalServerMigratesCanonicalCredential(t *testing.T) {
 func TestNormalizeLocalServerCredentialMigrationIsIdempotent(t *testing.T) {
 	cfg := localServerNormalizeConfig()
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalizeInternal(false); err != nil {
 		t.Fatalf("first normalize returned error: %v", err)
 	}
 	if got := cfg.LocalServer.CredentialGeneration; got != 2 {
 		t.Fatalf("credential generation after first normalize = %d, want 2", got)
 	}
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalizeInternal(false); err != nil {
 		t.Fatalf("second normalize returned error: %v", err)
 	}
 	if got := cfg.LocalServer.CredentialGeneration; got != 2 {
@@ -126,7 +126,7 @@ func TestNormalizeLocalServerRejectsBypassTopology(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := localServerNormalizeConfig()
 			tt.mutate(cfg)
-			if err := cfg.normalize(); err == nil {
+			if err := cfg.normalizeInternal(false); err == nil {
 				t.Fatal("normalize accepted a Local Server topology that can bypass the dispatcher")
 			}
 		})
@@ -137,7 +137,7 @@ func TestNormalizeLocalServerUsesDefaultUsernameWhenLegacyUsernameIsInvalid(t *t
 	cfg := localServerNormalizeConfig()
 	cfg.Listener.Username = "legacy+username"
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalizeInternal(false); err != nil {
 		t.Fatalf("normalize returned error: %v", err)
 	}
 	if got, want := cfg.LocalServer.Auth.Username, "easyproxy"; got != want {
@@ -149,7 +149,7 @@ func TestNormalizeLocalServerUsesDefaultUsernameWhenLegacyUsernameIsInvalid(t *t
 		Username: "canonical+username",
 		Password: "canonical-secret",
 	}
-	if err := explicit.normalize(); err == nil {
+	if err := explicit.normalizeInternal(false); err == nil {
 		t.Fatal("normalize accepted an invalid explicit canonical username")
 	}
 }
@@ -164,7 +164,7 @@ func TestNormalizeLocalServerCanonicalCredentialOverridesLegacyFields(t *testing
 	cfg.Listener.Password = "listener-secret"
 	cfg.Management.Password = "management-secret"
 
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalizeInternal(false); err != nil {
 		t.Fatalf("normalize returned error: %v", err)
 	}
 	if got, want := cfg.Listener.Username, "canonical-user"; got != want {
@@ -189,6 +189,26 @@ func TestNormalizeWithPortMapRejectsInvalidLocalServerTopology(t *testing.T) {
 
 	if err := cfg.NormalizeWithPortMap(nil); err == nil {
 		t.Fatal("NormalizeWithPortMap accepted an invalid Local Server topology")
+	}
+}
+
+func TestMultiPortAllocationRejectsWraparound(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		cfg := &Config{
+			Mode:      "hybrid",
+			Listener:  ListenerConfig{Port: 65535},
+			MultiPort: MultiPortConfig{Address: "127.0.0.1", BasePort: 65535},
+			Nodes:     []NodeConfig{{URI: "socks5://127.0.0.1:1080", Port: 65535}},
+		}
+		var err error
+		if reload {
+			err = cfg.NormalizeWithPortMap(nil)
+		} else {
+			err = cfg.normalizeInternal(false)
+		}
+		if err == nil || !strings.Contains(err.Error(), "no available port") {
+			t.Fatalf("reload=%v: expected port exhaustion, got %v", reload, err)
+		}
 	}
 }
 

@@ -2,7 +2,7 @@
 
 ## 适用范围
 
-本文按生命周期、数据保护、ECH、节点发布与额度保护组织云端操作合同。
+先确定故障在哪一侧：如果 MiSub 已经返回成功清单而客户端仍无可用节点，先看 [本地来源合并与回退](architecture.md#unified-source-architecture) 和 [选路诊断](routing.md#selection-diagnostics)，不要直接重建云资源。本文涵盖发布、备份、恢复、轮换与额度保护。
 
 ## 选择正确的执行路径
 

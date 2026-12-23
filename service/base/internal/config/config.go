@@ -202,12 +202,12 @@ type ExtraListenerConfig struct {
 	Password string `yaml:"password"`
 }
 
-// GeoIPConfig controls GeoIP-based region routing.
+// GeoIPConfig controls IP geolocation for node metadata and routing rules.
 type GeoIPConfig struct {
 	Enabled            bool          `yaml:"enabled"`              // 是否启用 GeoIP 地域分区
 	DatabasePath       string        `yaml:"database_path"`        // GeoLite2-Country.mmdb 文件路径
-	Listen             string        `yaml:"listen"`               // GeoIP 路由监听地址，默认使用 listener 配置
-	Port               uint16        `yaml:"port"`                 // GeoIP 路由监听端口，默认 22323
+	Listen             string        `yaml:"listen"`               // 兼容旧配置，不创建独立监听
+	Port               uint16        `yaml:"port"`                 // 兼容旧配置，不创建独立监听
 	AutoUpdateEnabled  bool          `yaml:"auto_update_enabled"`  // 是否启用自动更新数据库
 	AutoUpdateInterval time.Duration `yaml:"auto_update_interval"` // 自动更新间隔，默认 24 小时
 }
@@ -237,7 +237,7 @@ type PoolConfig struct {
 	Mode              string        `yaml:"mode"`
 	FailureThreshold  int           `yaml:"failure_threshold"`
 	BlacklistDuration time.Duration `yaml:"blacklist_duration"`
-	MaxRetries        int           `yaml:"max_retries"` // max retry attempts on connection failure (default 2, 0 = no retry)
+	MaxRetries        int           `yaml:"max_retries"` // 普通池重试次数：0 使用默认值 2，负数不重试；分层选择另计
 	// DetourSourceRefs routes matching non-HTTP nodes through an independent pool.
 	DetourSourceRefs []string `yaml:"detour_source_refs,omitempty"`
 }
@@ -257,7 +257,7 @@ type ManagementConfig struct {
 	Listen              string        `yaml:"listen"`
 	ProbeTarget         string        `yaml:"probe_target"`
 	ProbeTargets        []string      `yaml:"probe_targets"`
-	Password            string        `yaml:"password"` // WebUI 访问密码，为空则不需要密码
+	Password            string        `yaml:"password"` // 仅回环监听允许空密码；Local Server 使用共享凭据
 	HealthCheckInterval time.Duration `yaml:"health_check_interval"`
 }
 
@@ -493,6 +493,3 @@ type ConnectorSourceConfig struct {
 	ConnectorType   string         `yaml:"connector_type" json:"connector_type"`
 	ConnectorConfig map[string]any `yaml:"connector_config,omitempty" json:"connector_config,omitempty"`
 }
-
-// Load reads YAML config from disk and applies defaults/validation.
-// This is used for the initial startup and will fetch subscription URLs.

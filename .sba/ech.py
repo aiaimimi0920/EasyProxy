@@ -21,7 +21,6 @@ from worker_api import WorkerAPI, WorkerError, credential, public_release, requi
 
 # Exact x64 binaries from official esbuild@0.28.2 esbuild.binaryHashes.
 # No floating npx/package download at deploy time, or cross-OS fallback.
-ESBUILD_VERSION = "0.28.2"
 ESBUILD_TOOLS = {
     "win32": ("esbuild.exe", "c7bee37877d0aa6a046e52783fa0a2cf1a9ce5579d68bb3083bda99d4bff18ef"),
     "linux": ("esbuild", "e1698a3d5c6c0798fee4fd3b5cc816651f460c63d390a7a26ea4beb0b1884100"),

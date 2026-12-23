@@ -2,8 +2,7 @@
 
 ## 适用范围
 
-This guide covers local quick start, an independent cloud topology, native
-installers, the root host entrypoint, and optional private configuration snapshots.
+只想本地试跑，请看 [README](../README.md#quick-start)。现有源码检出可直接按 [Compose 说明](../deploy/service/base/README.md) 配置；不使用云端时无需创建云资源或配置云密钥。下方 Quick Start 是使用仓库部署工具的完整流程，不是所有安装方式的前置步骤。
 Use your own resource identities and verify the target environment before acting.
 Commands that publish, change permissions, restore data, rotate secrets, or remove
 resources require the relevant operator authorization; this guide is not approval.
@@ -60,7 +59,7 @@ Set-Location ..\..
 The local runtime config is initialized only when missing. Neither topology
 validation nor an ordinary deploy overwrites subsequent WebUI/API changes.
 
-### 3. Resolve secret references
+### 3. Resolve secret references (cloud components only)
 
 Set the environment variables named in `topology.yaml`. A minimal cloud setup
 normally includes:
@@ -90,7 +89,9 @@ only when running the protected rotation workflow described in
 
 ### 4. Deploy the local runtime
 
-Use the repository-root launcher first. In the checkout initialized above, explicitly select the runtime config you edited:
+先编辑初始化的模板：添加实际来源，按所选模式配置代理认证。容器内管理地址若保持 `127.0.0.1`，宿主机不能通过端口映射访问；改成非回环地址前必须设置强密码，宿主机端口也应限制来源。检查 `hybrid` 端口范围，不要把模板当作已有节点的可运行实例。
+
+以下命令显式选中上一步编辑的运行配置。请先将 `<owner>` 和 `<tag>` 替换成自己的镜像所有者与已发布标签：
 
 ```powershell
 pwsh .\deploy-host.ps1 -Project easyproxy-ghcr -GhcrOwner <owner> -ReleaseTag <tag> -RuntimeConfigPath .\deploy\service\base\config.yaml

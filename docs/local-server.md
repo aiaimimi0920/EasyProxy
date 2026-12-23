@@ -2,7 +2,7 @@
 
 ## 适用范围
 
-本文按主题集中维护相关合同，按目录查阅；不包含后续阶段计划。
+多台设备需要在同一地址使用不同分流规则时启用 Local Server。如果只需一个本机代理，使用 [普通分流入口](routing.md#smart-routing) 即可。
 
 ## 目录
 
@@ -11,16 +11,11 @@
 
 <a id="local-server"></a>
 
-## Local Server Device Profiles
+## Local Server：同一个入口，不同设备策略
 
-Local Server turns one EasyProxy instance into a trusted-LAN proxy gateway for
-multiple devices. Every client uses the same canonical username/password and
-the same mixed proxy listener, while EasyProxy selects either the shared
-forwarding Profile or a fully independent per-device Profile for each request.
+开启前确认 `mode: pool`、`listener.protocol: mixed` 且没有 `extra_listeners`。原 `hybrid` 部署要先迁移独立端口的客户端。分流地址优先取 `local_server.listen`，再取 `routing.listen`，最后取主监听；前两项都填时必须相同。另设地址也不会同时保留普通池入口。
 
-No standalone client, device agent, browser extension, or companion daemon is
-required. Configure the operating system, browser, command-line tool, or
-application to use EasyProxy as a normal HTTP or SOCKS5 proxy.
+**共享策略关闭不等于服务停止。** `routing.enabled` 控制共享 Profile，独立 Profile 有自己的开关。空池时分流器仍能服务 DIRECT，要求 PROXY 的请求则可能失败。`dev=` 是认证后的设备选择参数，不是独立账号或密码。
 
 ### Topology
 
@@ -90,26 +85,13 @@ Important lifecycle rules:
 - If the pool is empty or idle, the listener remains available: `DIRECT`
   requests continue to work and `PROXY` requests fail explicitly.
 
-### Canonical Credential
+### 统一凭据与旧配置迁移
 
-Local Server has one canonical credential under `local_server.auth`. The
-runtime derives the proxy listener and management password from it, so the Web
-Console, management API, HTTP proxy, HTTPS CONNECT, and SOCKS5 all authenticate
-against the same pair.
+新部署请显式配置 `local_server.auth.username` 和 `local_server.auth.password`。运行时用统一凭据设置代理认证和管理密码。派生值不表示可以用两套不同密码分别登录。
 
-Username rules:
-
-- 1 to 64 ASCII characters.
-- Letters, digits, `.`, `_`, and `-` only.
-- The default is `easyproxy`.
-
-Password rules:
-
-- Required and non-empty while Local Server is enabled.
-- At most 256 bytes.
-- Must not contain NUL.
-- Root render/deploy scripts reject known placeholder values such as
-  `change_me_to_a_strong_shared_password`.
+- 用户名限定为 1–64 个 ASCII 字母、数字、`.`、`_` 或 `-`。省略时优先沿用合法的 `listener.username`，否则使用 `easyproxy`；显式提供非法用户名会失败。
+- 密码不能为空，不得包含 NUL，最长 256 **字节**。部署脚本还会拒绝已知占位符。不要把示例密码用于真实环境。
+- [兼容读取](../service/base/internal/config/normalize.go) 仅在统一密码缺失时尝试旧的 `listener.password` 和 `management.password`。只有一项非空或两者相同时可继承；二者不同或均为空则拒绝启动。继承旧密码时凭据代次至少为 2。
 
 The password is write-only through the API. `GET /api/local-server/config`
 returns `password_set`, never the password. Do not expect the Web Console to

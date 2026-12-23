@@ -101,14 +101,6 @@ func (state *proxyCompatState) releaseReservationLocked(nodeTag string) {
 	state.nodeReservations[nodeTag] = current - 1
 }
 
-func (state *proxyCompatState) serviceFeedbackForNode(hostID, nodeTag string) (proxyCompatServiceFeedback, bool) {
-	return state.serviceFeedbackForRef(hostID, proxyCompatServiceFeedbackRef{
-		Key:        proxyCompatServiceFeedbackKey(proxyCompatFeedbackScopeNode, nodeTag),
-		ScopeKind:  proxyCompatFeedbackScopeNode,
-		ScopeValue: strings.TrimSpace(nodeTag),
-	})
-}
-
 func (state *proxyCompatState) serviceFeedbackForRef(hostID string, ref proxyCompatServiceFeedbackRef) (proxyCompatServiceFeedback, bool) {
 	normalizedHostID := normalizeProxyCompatHostID(hostID)
 	if normalizedHostID == "" || strings.TrimSpace(ref.Key) == "" {

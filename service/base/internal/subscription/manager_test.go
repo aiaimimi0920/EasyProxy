@@ -21,6 +21,19 @@ type fakeRefreshReloadIntent struct {
 	end  func()
 }
 
+// WithConnectorRuntime overrides the default connector runtime manager.
+func WithConnectorRuntime(rt ConnectorRuntime) Option {
+	return func(m *Manager) { m.connectorRuntime = rt }
+}
+
+func withPreferredIPSelector(selector preferredIPRuntimeSelector) Option {
+	return func(m *Manager) { m.preferredIPSelector = selector }
+}
+
+func withRefreshReloader(reloader refreshReloader) Option {
+	return func(m *Manager) { m.refreshReloader = reloader }
+}
+
 func TestManualRefreshWaitTimeoutCoversAllRefreshStages(t *testing.T) {
 	got := manualRefreshWaitTimeout(30*time.Second, 2*time.Minute, 30*time.Second)
 	if want := 4 * time.Minute; got != want {

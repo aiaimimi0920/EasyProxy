@@ -9,6 +9,7 @@ import (
 	"easy_proxies/internal/store"
 )
 
+// TriggerReload combines disk configuration with stored and ephemeral nodes.
 func (m *Manager) TriggerReload(ctx context.Context) error {
 	return m.triggerReload(ctx, nil, false)
 }
@@ -222,7 +223,3 @@ func (m *Manager) reloadWithPortMapAndEphemeralNodesLocked(
 
 	return m.reloadLockedWithEphemeralNodes(newCfg, ephemeralNodes, publishEphemeral)
 }
-
-// enterIdle stops the running sing-box instance when there are 0 enabled nodes.
-// The manager enters an idle state and can be resumed by TriggerReload when
-// nodes are re-enabled.

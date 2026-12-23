@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,40 @@ func TestMemberProbeQuarantinesRealHTTPConnect407(t *testing.T) {
 	}
 	if _, err := p.pickMember("tcp", nil, nil); err == nil {
 		t.Fatal("probe-authentication-rejected node survived fallback selection")
+	}
+}
+
+func TestDialPreservesHTTPConnect407ForDispatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Errorf("method = %s", r.Method)
+		}
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer server.Close()
+	mgr, err := monitor.NewManager(monitor.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Stop()
+	entry := mgr.Register(monitor.NodeInfo{Tag: t.Name()})
+	shared := acquireSharedState(t.Name())
+	shared.attachEntry(entry)
+	member := &memberState{tag: t.Name(), entry: entry, shared: shared, outbound: proxyHTTPTestOutbound{
+		client: sHTTP.NewClient(sHTTP.Options{Server: M.ParseSocksaddr(server.Listener.Addr().String())}),
+	}}
+	p := &poolOutbound{monitor: mgr, members: []*memberState{member}, logger: log.NewNOPFactory().Logger(), options: Options{MaxRetries: 1, FailureThreshold: 10}}
+	dst := M.ParseSocksaddr("example.invalid:443")
+	_, err = p.DialContext(context.Background(), "tcp", dst)
+	if got := monitor.ClassifyConnectionError(fmt.Errorf("proxy: %w", err)); got != monitor.ConnErrorUpstreamAuth {
+		t.Fatalf("dispatch category = %s, dial error = %v", got, err)
+	}
+	if d := mgr.ConnectionDiagnostics(); d.TotalFailures != 1 || d.ByCategory[monitor.ConnErrorUpstreamAuth] != 1 {
+		t.Fatalf("retry exhaustion counted as a second failure: %+v", d)
+	}
+	_, err = p.DialContext(context.Background(), "tcp", dst)
+	if d := mgr.ConnectionDiagnostics(); monitor.ClassifyConnectionError(err) != monitor.ConnErrorNoHealthyProxy || d.BySource["pool_select_tcp_auth"] != 1 {
+		t.Fatalf("new request did not observe quarantine: %v, %+v", err, d)
 	}
 }
 

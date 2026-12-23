@@ -19,14 +19,6 @@ const (
 	deviceProfilePref = "device:"
 )
 
-type Option func(*Manager)
-
-func WithProviderFactory(factory ProviderFactory) Option {
-	return func(manager *Manager) {
-		manager.providerFactory = factory
-	}
-}
-
 type preparedConfigSnapshot struct {
 	cfg                *config.Config
 	shared             *CompiledProfile
@@ -65,7 +57,11 @@ type PreparedShared struct {
 	release sync.Once
 }
 
-func NewManager(ctx context.Context, cfg *config.Config, st store.Store, opts ...Option) (*Manager, error) {
+func NewManager(ctx context.Context, cfg *config.Config, st store.Store) (*Manager, error) {
+	return newManager(ctx, cfg, st, defaultProviderFactory)
+}
+
+func newManager(ctx context.Context, cfg *config.Config, st store.Store, factory ProviderFactory) (*Manager, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
 	}
@@ -81,16 +77,8 @@ func NewManager(ctx context.Context, cfg *config.Config, st store.Store, opts ..
 		cancel:          cancel,
 		store:           st,
 		activity:        NewDeviceActivityTracker(),
-		providerFactory: defaultProviderFactory,
+		providerFactory: factory,
 		providers:       make(map[string]providerRuntime),
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(manager)
-		}
-	}
-	if manager.providerFactory == nil {
-		manager.providerFactory = defaultProviderFactory
 	}
 
 	prepared, err := manager.prepareConfigSnapshot(cfg)

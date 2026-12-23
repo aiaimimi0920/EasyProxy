@@ -7,6 +7,7 @@ import (
 	"strings"
 )
 
+// ParseSubscriptionContent is shared by local subscriptions and runtime source refreshes.
 func ParseSubscriptionContent(content string) ([]NodeConfig, error) {
 	content = strings.TrimSpace(content)
 
@@ -196,5 +197,3 @@ func looksLikeProxyURI(raw string) bool {
 		return false
 	}
 }
-
-// clashConfig represents a minimal Clash configuration for parsing proxies

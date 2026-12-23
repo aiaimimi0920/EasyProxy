@@ -175,14 +175,12 @@ func TestAvailableMembersAppliesExplicitLongLivedFilterStrictly(t *testing.T) {
 		{name: "nolong", wantLong: false, wantTag: "normal"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := p.availableMembersLocked(
+			got, _ := p.availableMembersLocked(
 				time.Now(),
 				"",
 				nil,
 				nil,
 				nil,
-				false,
-				false,
 				nil,
 				&SelectionDirective{Filter: NodeFilter{LongLived: &tt.wantLong}},
 			)
@@ -381,14 +379,12 @@ func TestAvailableMembersLockedExcludesBadSecondaryClusters(t *testing.T) {
 		},
 	}
 
-	candidates := p.availableMembersLocked(
+	candidates, _ := p.availableMembersLocked(
 		time.Now(),
 		"",
 		nil,
 		mgr.SourceSelectionStates(),
 		mgr.SecondarySelectionStates(),
-		true,
-		true,
 		nil,
 		nil,
 	)

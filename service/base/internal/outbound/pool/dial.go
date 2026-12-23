@@ -89,8 +89,7 @@ func (p *poolOutbound) DialContext(ctx context.Context, network string, destinat
 				}
 				return nil, ctx.Err()
 			}
-			p.recordFailureWithSource(member, network, err, dst, "pool_dial")
-			lastErr = err
+			lastErr = p.recordFailureWithSource(member, network, err, dst, "pool_dial")
 			continue
 		}
 		if hasSelectionTiers(directive) {
@@ -189,8 +188,7 @@ func (p *poolOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr
 				}
 				return nil, ctx.Err()
 			}
-			p.recordFailureWithSource(member, N.NetworkUDP, err, dst, "pool_dial")
-			lastErr = err
+			lastErr = p.recordFailureWithSource(member, N.NetworkUDP, err, dst, "pool_dial")
 			continue
 		}
 		if hasSelectionTiers(directive) {

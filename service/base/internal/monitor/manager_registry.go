@@ -7,6 +7,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 )
 
+// Register reuses monitor state only for a stable tag and matching non-empty URI.
 func (m *Manager) Register(info NodeInfo) *EntryHandle {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -307,5 +308,3 @@ func stringSlicesEqual(left, right []string) bool {
 	}
 	return true
 }
-
-// Snapshot returns a sorted copy of current node states.

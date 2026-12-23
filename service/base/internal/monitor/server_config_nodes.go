@@ -296,5 +296,3 @@ func (s *Server) respondNodeError(w http.ResponseWriter, err error) {
 }
 
 // Session management functions
-
-// generateSessionToken creates a cryptographically secure random token.

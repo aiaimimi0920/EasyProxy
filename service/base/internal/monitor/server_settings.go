@@ -324,12 +324,6 @@ func commitAllSettings(target, candidate *config.Config) {
 	target.Subscriptions = candidate.Subscriptions
 }
 
-// updateAllSettings applies all settings from request and persists to config file.
-func (s *Server) updateAllSettings(req allSettingsRequest) error {
-	_, err := s.updateAllSettingsWithReload(req)
-	return err
-}
-
 func (s *Server) updateAllSettingsWithReload(req allSettingsRequest) (bool, error) {
 	// Validate request before applying
 	if err := config.ValidateSettingsRequest(
@@ -406,5 +400,3 @@ func (s *Server) updateAllSettingsWithReload(req allSettingsRequest) (bool, erro
 	s.logger.Printf("✅ 设置已保存并同步到运行时")
 	return needReload, nil
 }
-
-// Start synchronously binds and activates the configured HTTP listener.

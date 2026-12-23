@@ -1,713 +1,77 @@
-# EasyProxy Deploy Assets
+# 用 Docker 运行 EasyProxy
 
-This directory contains deployment-side assets for the `EasyProxy` monorepo.
+本页面向持有完整仓库、想直接使用 [Compose 文件](docker-compose.yaml) 的开发者。以下命令从仓库根目录执行，使用 PowerShell 7。安装已发布版本可改用 [宿主机部署脚本](../../../docs/deployment.md#root-host-deploy-standard)，不要让两套流程共同控制一个容器或一份配置。
 
-Use this directory for:
-
-- local compose deployment templates
-- deployment-specific config templates
-- scripts and notes for running the service from this monorepo
-
-Do not put real secrets in tracked files. Operator material may use:
-
-- the shared `AIRead` archive linked locally outside Git
-- ignored root/runtime config, environment or platform secrets, and encrypted
-  import codes
-
-Tracked scripts do not require or auto-discover the `AIRead` directory layout.
-
-The source code now lives in:
-
-- `service/base`
-
-## Monorepo Isolation Defaults
-
-To avoid interrupting the legacy source deployment during migration,
-the default local monorepo runtime contract uses a separate identity:
-
-- container name:
-  - `easy-proxy-monorepo-service`
-- local image name:
-  - `easyproxy/easy-proxy-monorepo-service:local`
-- pool listener:
-  - `22323`
-- management API / WebUI:
-  - `29888`
-- multi-port range:
-  - `25000-25500`
-
-These defaults are encoded in:
-
-- `docker-compose.yaml`
-- `config.template.yaml`
-- `scripts/smoke-easy-proxy-docker-api.ps1`
-- `scripts/validate-easy-proxy-runtime.ps1`
-
-## Local Server Deployment
-
-Local Server provides one trusted-LAN mixed proxy entry on `22323` and the
-embedded management console on `29888`. Devices use standard HTTP/CONNECT or
-SOCKS5 settings with the canonical `local_server.auth` credential; no separate
-device-side EasyProxy service is required.
-
-The enabled topology requires `mode: pool`, `listener.protocol: mixed`, no
-`extra_listeners`, and no conflicting `local_server.listen` /
-`routing.listen`. The runtime uses the canonical `local_server.auth` credential
-for the Local Server entrypoint. Legacy `multi-port` and `hybrid`
-deployments require `local_server.enabled: false`.
-
-Docker published ports may collapse multiple LAN clients to the same observed
-gateway address. Prefer explicit proxy usernames such as
-`easyproxy+dev=laptop`; treat IP/CIDR mappings as best-effort unless the network
-mode is proven to preserve client source IPs.
-
-Only trusted LAN subnets should reach `22323/29888`. Block WAN, guest VLAN, and
-other untrusted segments at both the router and host firewall. Use a VPN or TLS
-with an explicit access policy for untrusted-network access. See
-[`docs/local-server.md`](../../../docs/local-server.md) for the complete operator
-contract.
-
-## Files
-
-- `config.template.yaml`
-  - sanitized baseline config using the current `EasyProxy` schema
-- `config.yaml`
-  - ignored local runtime config migrated from the legacy standard profile
-- `Dockerfile`
-  - monorepo-level container build that packages `EasyProxy`, `ech-workers`,
-    `CloudflareSpeedTest`, and `cloudflared`
-- `docker-entrypoint.sh`
-  - runtime entrypoint that prepares `/var/lib/easyproxy`, reads
-    `EASY_PROXY_CONFIG_PATH`, can bootstrap the runtime config from private R2,
-    and can optionally start local `cloudflared proxy-dns`
-- `bootstrap-service-config.py`
-  - runtime bootstrap helper that downloads the service config from private R2
-    storage when the container starts without a mounted local config
-- `docker-compose.yaml`
-  - local container deployment definition
-- `scripts/publish-ghcr-easy-proxy-service.ps1`
-  - local publish helper for GHCR `easy-proxy-monorepo-service`
-- `scripts/deploy-ghcr-runtime.ps1`
-  - local-only helper that pulls a published GHCR image and updates
-    `easy-proxy-monorepo-service` through Docker Compose on the target host
-- `scripts/validate-easy-proxy-runtime.ps1`
-  - full live validation script for local subscription, direct proxy, manifest,
-    fallback, local connector, and manifest connector paths
-- `scripts/validate-local-server-device-profiles.ps1`
-  - isolated, label-scoped Local Server E2E covering credentials, Profile
-    selection, HTTP/CONNECT/SOCKS5, CAS conflicts, embedded assets, and legacy
-    container invariants
-
-## Unified Source Notes
-
-`EasyProxy` now supports two runtime source layers:
-
-- local sources
-  - `subscriptions`
-  - inline `nodes`
-  - `nodes_file`
-  - WebUI manual nodes
-- remote source sync
-  - `source_sync.manifest_url`
-  - `source_sync.fallback_subscriptions`
-
-Runtime precedence is:
-
-1. local
-2. MiSub manifest
-3. aggregator fallback
-
-Current scheduler baseline:
-
-- `pool.mode: auto`
-  - health-first automatic strategy
-  - prefers higher availability-score nodes
-  - uses active connections and latency as tie-breakers
-- `POST /proxy/leases/report`
-  - feeds task success/failure back into the node score
-  - repeated failures lower the route score before a hard runtime blacklist is needed
-- `GET /api/source-sync/source-health`
-  - groups runtime nodes by `source_ref`
-  - exposes `total_nodes`, `effective_available_nodes`, `blacklisted_nodes`,
-    `pending_nodes`, and selection-penalty fields
-  - supports `?source_ref=manifest:conn_zenproxy_primary` for exact ZenProxy
-    connector visibility
-
-Fork-neutral aggregator fallback example:
-
-- `https://sub.example.com/subs/effective.txt`
-
-Replace the base domain with `cloudflare.resources.r2_public_base_url` from the
-operator topology. The path must stay bound to the `public-effective` entry in
-`manifests/stable.json`; see
-[`docs/cloud-operations.md#aggregator-publication`](../../../docs/cloud-operations.md#aggregator-publication).
-
-Recommended management probe target for ECH-heavy profiles:
-
-- `https://www.google.com/generate_204`
-
-Remote manifest sources and fallback sources are runtime-only inputs. They are
-not the same thing as the persistent local node store.
-
-`connector` sources are now supported at runtime as well:
-
-- `MiSub` may emit `kind=connector` + `connector_type=ech_worker`
-- `MiSub` may also emit `kind=connector` + `connector_type=zenproxy_client`
-- `EasyProxy` starts a local `ech-workers` process for each active connector
-- `EasyProxy` fetches and materializes ZenProxy client-mode outbounds into
-  ephemeral runtime proxy URIs on each sync
-- each connector is materialized into a local `socks5://127.0.0.1:<port>` or
-  `http://127.0.0.1:<port>` upstream before the proxy pool reloads
-- these connector-derived upstreams remain ephemeral and are rebuilt from
-  manifest state on each refresh
-- source-sync-only startup is supported, so `EasyProxy` can now boot from a
-  pure `MiSub` manifest profile even when there are no local seed nodes yet
-- the managed `aggregator-global` profile may therefore contain a mix of
-  deployment-audited `proxy_uri` runtime nodes and connector references such as
-  `zenproxy_client`
-
-## Live ECH Validation
-
-Historical note on `2026-03-26`:
-
-- an earlier private `MiSub` profile for `easyproxies-ech-runtime` used two
-  community snippet connector sources
-- `EasyProxy` bootstrapped and launched local `ech-workers` helpers correctly,
-  but both snippet endpoints failed real traffic with `websocket: bad handshake`
-- those snippet-style sources remain historical/private-only evidence and are
-  not the current healthy operator baseline
-
-Current canonical ECH runtime baseline:
-
-- active manifest profile:
-  - `easyproxies-ech-runtime`
-- active connector count:
-  - `1`
-- health-check target:
-  - `https://www.google.com/generate_204`
-- managed Worker URL target:
-  - `https://proxyservice-ech-workers.aiaimimi.com:443`
-- rollback/debug Worker URL:
-  - `https://proxyservice-ech-workers.vmjcv666.workers.dev:443`
-- steady-state result:
-  - pool listener returned `204`
-  - dedicated node port returned `204`
-  - the managed connector reported `available = true`
-- historical transient evidence for this 2026-03-26 run was removed during
-  workspace cleanup; the retained operator baseline is the validated runtime
-  behavior summarized below. Completed migration journals remain in Git history
-
-## Full Runtime Validation
-
-Full live validation was rerun from the packaged Docker image on `2026-04-26`
-after fixing three runtime drifts:
-
-- source-sync bootstrap now assigns hybrid multi-port listeners before initial
-  startup
-- local `connectors` now participate in runtime reconciliation again
-- fallback bootstrap now preserves unhealthy-manifest status instead of
-  incorrectly reporting `manifest_healthy=true`
-
-Verified scenarios:
-
-- local subscription:
-  - passed
-  - pool listener returned `204`
-  - dedicated node ports returned `204`
-- local direct proxy URI:
-  - passed
-  - pool listener returned `204`
-  - dedicated node port returned `204`
-- MiSub manifest subscription profile:
-  - passed
-  - manifest URL:
-    - `https://misub.aiaimimi.com/api/manifest/aggregator-global`
-  - manifest composition:
-    - may include deployment-audited `proxy_uri` entries, shared stable
-      subscriptions, and configured manifest connectors such as
-      `zenproxy_client`
-- aggregator fallback subscription:
-  - passed
-  - fallback source count:
-    - `1`
-  - fallback activated after forced manifest failure
-- local ECH connector:
-  - passed
-  - connector instance count:
-    - `1`
-  - pool listener returned `204`
-- manifest ECH connector profile:
-  - passed
-  - manifest URL:
-    - `https://misub.aiaimimi.com/api/manifest/easyproxies-ech-runtime`
-  - connector source count:
-    - `1`
-  - connector instance count:
-    - `1`
-  - pool listener returned `204`
-
-Detailed local runtime evidence was intentionally pruned during workspace
-cleanup after validation completed. The durable operator baseline is the
-validated behavior described in this README and the published GHCR image below.
-
-Historical published GHCR release from the source workspace:
-
-- `ghcr.io/aiaimimi0920/easy-proxy-service:release-20260404-001`
-
-## Recommended Flow
-
-1. Use `config.template.yaml` as the sanitized reference shape.
-2. Keep the real runtime values in `config.yaml` and the secret archive in
-   `AIRead`.
-3. Do not duplicate the aggregator fallback URL inside local `subscriptions`;
-   keep it only under `source_sync.fallback_subscriptions`.
-4. Run `docker compose up -d` from this directory.
-5. Validate the management API on `29888` and the proxy listener on `22323`.
-6. For Local Server deployments, verify trusted-LAN firewall scope and test an
-   explicit `+dev=<device_id>` client before relying on IP mappings.
-
-The current container path contract is:
-
-- runtime config path:
-  - resolved from `EASY_PROXY_CONFIG_PATH`
-  - defaults to the writable state path
-    `/var/lib/easyproxy/config/config.yaml`
-  - `/etc/easyproxy/config.yaml` is a bootstrap/migration copy only
-- writable runtime home: `/var/lib/easyproxy`
-- SQLite DB: `/var/lib/easyproxy/data/data.db`
-- connector work dir: `/var/lib/easyproxy/connectors`
-- bundled connector binary: `/usr/local/bin/ech-workers`
-- bundled preferred-IP generator: `/usr/local/bin/cfst`
-- bundled cloudflared DNS proxy helper: `/usr/local/bin/cloudflared`
-
-## GHCR Image Contract
-
-The preferred deployment path for `NeuroPlugin` node templates is now a
-prebuilt GHCR image instead of runtime binary downloads.
-
-Target image name:
-
-- `ghcr.io/<owner>/easy-proxy-monorepo-service:<release-tag>`
-
-Expected release behavior:
-
-- the image is built from:
-  - `deploy/service/base/Dockerfile`
-- the Docker build context is the root `EasyProxy` repo
-- the image already contains:
-  - `easy-proxy`
-  - `ech-workers`
-  - `cfst`
-  - `cloudflared`
-- `control_center_worker` should only inject:
-  - `EASY_PROXY_CONFIG_PATH`
-  - runtime tuning envs such as DNS proxy flags
-
-Local publish helper:
+## 1. 准备运行配置
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\publish-ghcr-easy-proxy-service.ps1 `
-  -ReleaseTag release-20260404-001
+git submodule update --init --recursive
+pwsh ./scripts/initialize-config.ps1 -Target runtime
 ```
 
-Root one-click wrappers:
+编辑 `deploy/service/base/config.yaml`。确保它是**可写的文件**，不是同名目录；`deploy/service/base/data` 也要能持久写入。初始化用的 [模板](config.template.yaml) 不是一份已经能转发流量的配置：
+
+| 模板中的值 | 启动前要做什么 |
+| --- | --- |
+| `mode: hybrid`，HTTP 共享入口 `0.0.0.0:22323`，独立端口从 `25000` 开始 | 给 `listener` 和 `multi_port` 分别设置代理认证。只需共享端口可改成 `pool`，同时从私有 Compose 配置移除多端口发布 |
+| `management.listen: 127.0.0.1:29888`，密码为空 | 仅容器内回环可访问。宿主机要访问时，先设强管理密码，再改成 `0.0.0.0:29888`，并按下一节限制宿主机绑定 |
+| `subscriptions: []`，`subscription_refresh.enabled: true`，`source_sync.enabled: false` | 填入自己的 `nodes` 或 `subscriptions`。启用刷新不会生成节点；如需远端清单，替换全部示例地址并配置令牌 |
+| `geoip.enabled: true`，开启自动更新 | 准备对应数据库和更新网络，或不用时显式关闭。不要把它当作地区监听端口 |
+| `local_server.enabled: false`，`gateway.enabled: false` | 模板中的 `mode: tun` 不会自行启动网关。设备策略和 TUN 有不同前置条件，见下文 |
+
+容器里的 `127.0.0.1` 指向容器本身，不是宿主机上的代理。如果只想验证代码，用 [本机试跑](../../../README.md#quick-start) 更简单。
+
+## 2. 限制访问范围并启动
+
+原始 Compose 默认使用外部网络 `EasyAiMi`、容器名 `easy-proxy` 和镜像 `easy-proxy/easy-proxy:local`，三个端口映射均未限制宿主机地址。下面为**全新实例**指定独立名称、网络和仅本机可访问的端口。确认端口与数据目录没有被其他实例占用。环境变量在当前会话生效，后续管理时需沿用相同值。
 
 ```powershell
-# publish only the primary EasyProxy service image
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy-subproject.ps1 `
-  -Project publish-easyproxy-image `
-  -ReleaseTag release-20260427-001
-
-# publish the primary service image plus the optional standalone ech-workers image
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy-subproject.ps1 `
-  -Project publish-core-images `
-  -ReleaseTag release-20260427-001
+$compose = 'deploy/service/base/docker-compose.yaml'
+$env:EASY_PROXY_SERVICE_CONTAINER_NAME = 'easyproxy-demo'
+$env:EASY_PROXY_SERVICE_NETWORK_ALIAS = 'easyproxy-demo'
+$env:EASY_PROXY_SERVICE_NETWORK = 'easyproxy-demo-net'
+$env:EASY_PROXY_SERVICE_IMAGE = 'easyproxy-demo:local'
+$env:EASY_PROXY_SERVICE_POOL_PORT_BINDING = '127.0.0.1:22323:22323'
+$env:EASY_PROXY_SERVICE_MANAGEMENT_PORT_BINDING = '127.0.0.1:29888:29888'
+$env:EASY_PROXY_SERVICE_MULTI_PORT_BINDING = '127.0.0.1:25000-25500:25000-25500'
+docker compose -p easyproxy-demo -f $compose config --quiet
+docker network create easyproxy-demo-net
+docker compose -p easyproxy-demo -f $compose up -d --build easy-proxy
+docker compose -p easyproxy-demo -f $compose ps
 ```
 
-GitHub Actions workflow:
+`docker network create` 只在首次创建时执行。端口映射不会限制同一 Docker 网络中的其他容器；不要把不可信服务放进该网络。端口范围 `25000–25500` 不会自动扩展，也不会因为服务改成 `pool` 就自动从 Compose 消失。
 
-- `.github/workflows/publish-ghcr-images.yml`
-  - tag push:
-    - `release-*`
-    - `v*`
-  - manual dispatch:
-    - target `both`, `easyproxy`, or `ech-workers`
-    - platforms `linux/amd64` or `linux/amd64,linux/arm64`
-  - publishes the service image without requiring a local Docker daemon on the
-    operator machine
-- `.github/workflows/publish-service-base-config.yml`
-  - publishes the rendered runtime config to private R2 storage
-  - can also emit an encrypted owner-only import-code artifact
+## 3. 验证，而不只看容器状态
 
-The publish helper now prefers the current machine Docker login state and only
-attempts an explicit `docker login` when credentials were supplied.
-
-The root GHCR publish wrapper now fails closed when:
-
-- `config.yaml` is missing and no explicit `-GhcrOwner` was provided
-- `ghcr.owner` still contains a placeholder value such as `your-github-owner`
-
-Local Docker API smoke:
+1. 打开 [管理页](http://127.0.0.1:29888/)，验证需要登录。页面不可达时核对容器内监听地址、管理密码要求和宿主机发布地址。
+2. 检查可用节点、上游协议与探测目标。`GET /api/nodes?only_available=1` 过滤运行快照，`prefer_available=1` 仅改变排序。`GET /api/best-proxy?top=5` 返回候选排名，**不是可用代理地址保证**：`proxy_url` 由多端口配置和节点端口拼成，可能含 `0.0.0.0`，也不保证对应端口已绑定、发布或通过认证。
+3. 配好客户端代理认证，发一次经共享入口的请求，核对响应及流量计数。以下示例适用于配置了 HTTP 代理用户名的普通池；将 `my-user` 换成自己的用户名，由 curl 交互询问密码。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\smoke-easy-proxy-docker-api.ps1 `
-  -KeepArtifacts
+curl.exe --noproxy "" --proxy http://127.0.0.1:22323 --proxy-user my-user --max-time 30 https://example.com/
 ```
 
-The smoke script builds the image from `deploy/service/base/Dockerfile`,
-launches `easy-proxy-monorepo-service` through Docker Compose with a
-non-default `EASY_PROXY_CONFIG_PATH`, and verifies the management API plus the
-runtime path contract. This catches regressions where the entrypoint bootstrap
-path and the final `easy-proxy --config ...` path drift apart.
+[Local Server](../../../docs/local-server.md#local-server) 需要 `pool`、`mixed`、统一凭据且没有额外入口；只发布共享端口和必要的管理端口。透明网关还需要 Linux 网络能力、设备、路由与回滚准备，不能只改模式，见 [网关指南](../../../docs/routing.md#transparent-gateway) 和 [NAS 指南](../../nas/README.md)。
 
-Published-image smoke path:
+## 配置、数据与升级
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\smoke-easy-proxy-docker-api.ps1 `
-  -Image ghcr.io/<owner>/easy-proxy-monorepo-service:<release-tag>
-```
+- `./config.yaml` 挂载为 `/var/lib/easyproxy/config/config.yaml`，`./data` 挂载为 `/var/lib/easyproxy`。模板的数据库是 `/var/lib/easyproxy/data/data.db`，对应宿主机的 `deploy/service/base/data/data/data.db`。备份时同时保留配置和一致的数据库快照。
+- [入口脚本](docker-entrypoint.sh) 在已有运行文件时跳过首次初始化。缺失时优先使用 bootstrap JSON（也可由导入码生成），无 bootstrap 时才复制镜像的 `/etc/easyproxy/config.yaml`。上面的 Compose 流程预先创建并挂载运行文件，不依赖该复制步骤。
+- 显式提供 bootstrap 还可能启动周期同步并重启进程。仓库生成脚本默认允许同步，单次导入要先核对 `syncEnabled`，详见 [私有配置分发](../../../docs/deployment.md#service-base-config-distribution)。不要同时运行多个配置写入者。
+- 可选的 `cloudflared` DNS 代理由 `EASY_PROXY_DNS_PROXY_ENABLED` 控制，默认为 `0`；它和 Go 配置的 `dns`、网关 DNS 不是同一开关。
+- 升级前记录镜像摘要、挂载和网络，验证备份和恢复步骤。GHCR 更新与回滚入口见 [部署流程](../../../docs/deployment.md#quickstart) 和 [发布验收](../../../docs/release.md#release-checklist)。不要以重新初始化替代恢复。
 
-Local GHCR runtime deployment on the target host:
+## ECH 与优选 IP
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy-easyproxy.ps1 `
-  -FromGhcr `
-  -ReleaseTag <release-tag>
-```
+[正式镜像](Dockerfile) 包含 `/usr/local/bin/ech-workers`、`/usr/local/bin/cfst` 和 `/usr/share/easyproxy/cfst/ip.txt`。这是本地连接器的工具，不会替你部署远端 Worker。
 
-One-click root wrapper:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy-subproject.ps1 `
-  -Project easyproxy-ghcr `
-  -TopologyPath .\topology.yaml `
-  -ReleaseTag <release-tag>
-```
-
-Lower-level deployment-only helper:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\initialize-config.ps1 -Target runtime `
-  -OutputPath .\deploy\service\base\config.yaml
-
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\deploy-ghcr-runtime.ps1 `
-  -ConfigPath .\deploy\service\base\config.yaml `
-  -Image ghcr.io/<owner>/easy-proxy-monorepo-service:<release-tag>
-```
-
-An existing runtime config is preserved. Use `-ReplaceConfig` only for an
-intentional replacement; the previous config is retained. Before a container
-update the helper stops the service and snapshots config, `.env`, and the full
-SQLite/state directory under `backups/`. A failed deployment restores that
-snapshot automatically. Manual rollback is explicit:
-
-```powershell
-powershell -ExecutionPolicy Bypass `
-  -File .\deploy\service\base\scripts\rollback-ghcr-runtime.ps1 `
-  -RuntimeRoot .\deploy\service\base `
-  -BackupPath .\deploy\service\base\backups\runtime-...
-```
-
-Container paths are fixed at `/etc/easyproxy`, `/var/lib/easyproxy`, and
-`/usr/share/easyproxy`. Normal startup has no data-store reset switch.
-
-The root wrapper is the canonical operator path for live `service/base`
-rollout after GitHub Actions has finished publishing the tagged GHCR image and
-any private R2 config artifacts. GitHub Actions in this repository do not
-directly control the client deployment host.
-
-Full live runtime validation:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\validate-easy-proxy-runtime.ps1 `
-  -Image easyproxy/easy-proxy-monorepo-service:validation-20260426 `
-  -KeepArtifacts
-```
-
-Repository preflight before any publish:
-
-1. check `git remote -v` in:
-   - the monorepo root `EasyProxy`
-   - `service/base`
-   - `workers/ech-workers-cloudflare` if the worker image or deployment code
-     changed
-2. check `git branch -vv` and confirm `[origin/main]` exists
-3. if a repository has no `origin`, create the GitHub repository first and add:
-   - `git remote add origin https://github.com/aiaimimi0920/<repo-name>.git`
-4. push the monorepo root after verifying any externally maintained forks or
-   companion repositories you still track outside this tree
-
-Operational consequence:
-
-- node-local `easy-proxy-monorepo-service` no longer needs to download `easy-proxy`
-  or `ech-workers` from GitHub at container startup
-- this keeps the runtime path under monorepo control and makes ECH helper
-  changes part of the normal image release flow
-
-## Private Config Distribution
-
-The runtime image now supports bootstrap-driven config loading:
-
-- bootstrap path:
-  - `/etc/easyproxy/bootstrap/r2-bootstrap.json`
-- import-code env:
-  - `EASY_PROXY_IMPORT_CODE`
-
-When `EASY_PROXY_CONFIG_PATH` points to a missing file, the entrypoint can
-bootstrap the runtime config from private R2 storage before starting
-`easy-proxy`.
-
-See:
-
-- [`deployment.md#service-base-config-distribution`](../../../docs/deployment.md#service-base-config-distribution)
-
-## Local Source Management
-
-The local `EasyProxy` runtime already supports both categories the
-monorepo deployment needs:
-
-- `代理线路`
-  - persistent manual nodes via WebUI or management API
-  - CRUD endpoints:
-    - `GET /api/nodes/config`
-    - `POST /api/nodes/config`
-    - `PUT /api/nodes/config/:name`
-    - `PATCH /api/nodes/config/:name`
-    - `DELETE /api/nodes/config/:name`
-- `订阅链接`
-  - persistent local subscription URLs stored in config
-  - managed through:
-    - `GET /api/settings`
-    - `PUT /api/settings`
-  - relevant field:
-    - `subscriptions`
-- `本地 connector 源`
-  - persistent local connector templates and active connector entries stored in
-    config
-  - managed through:
-    - `GET /api/connectors/config`
-    - `POST /api/connectors/config`
-    - `PUT /api/connectors/config/:name`
-    - `PATCH /api/connectors/config/:name`
-    - `DELETE /api/connectors/config/:name`
-  - relevant config field:
-    - `connectors`
-
-This is separate from remote `MiSub` manifest sync. Local sources remain
-runtime-owned by `EasyProxy`; remote manifest sources remain ephemeral.
-
-## Effective Node Queries
-
-Runtime health validation now exists at two layers:
-
-- pool selection
-  - runtime traffic already prefers healthy, non-blacklisted upstreams
-- management API
-  - `GET /api/nodes?only_available=1`
-    - returns only nodes that passed the initial health check and are not
-      blacklisted
-  - `GET /api/nodes?prefer_available=1`
-    - returns all nodes, but currently effective nodes are ordered first
-
-The export endpoint remains availability-filtered:
-
-- `GET /api/export`
-
-## Best Proxy Selection
-
-`GET /api/best-proxy` returns the highest-ranked available proxy node(s),
-ready for external programs to use directly.
-
-Basic usage:
-
-```bash
-# single best node
-curl http://localhost:29888/api/best-proxy
-
-# top 5 nodes
-curl http://localhost:29888/api/best-proxy?top=5
-```
-
-Response format:
+- 本机生成：配置 `ech_worker` 模板及 `source_sync.connector_runtime.preferred_ip`，认证后调用 `POST /api/connectors/config/:name/preferred-ips/refresh`，把 `:name` 换成编码后的模板名。生成的变体留在本地，不必修改 MiSub。例：
 
 ```json
-{
-  "nodes": [
-    {
-      "name": "US-8|2.2MB S",
-      "tag": "us-8-2-2mb-s",
-      "proxy_url": "http://0.0.0.0:25126",
-      "port": 25126,
-      "availability_score": 100,
-      "last_latency_ms": 342,
-      "active_connections": 0,
-      "region": "us"
-    }
-  ],
-  "total_available": 28
-}
+{"top_count":5,"latency_threads":200,"latency_samples":4,"max_loss_rate":0,"all_ip":false}
 ```
 
-Ranking criteria (in priority order):
+- 集中维护：另用 [优选脚本](scripts/update_ech_preferred_ips.ps1)，以 `-TopologyPath` 指定拓扑，`-ReuseResultCsvPath` 可复用测速结果。只有确认要改远端 Profile 后才指定 `-ApplyToMiSub`。端口延迟排名不能代替认证、握手和真实转发验证。
 
-1. `availability_score` — higher is better
-2. `last_latency_ms` — lower is better (nodes with no latency data rank last)
-3. `active_connections` — lower is better
-
-Only nodes that pass the effective filter (initial check done, available, not
-blacklisted) are included.
-
-Integration examples:
-
-```bash
-# set http_proxy from the best node
-export http_proxy=$(curl -s http://localhost:29888/api/best-proxy | jq -r '.nodes[0].proxy_url')
-
-# use directly with curl
-curl -x $(curl -s http://localhost:29888/api/best-proxy | jq -r '.nodes[0].proxy_url') https://www.google.com
-
-# Python
-import requests, json
-best = json.loads(requests.get("http://localhost:29888/api/best-proxy").text)
-proxy_url = best["nodes"][0]["proxy_url"]
-requests.get("https://www.google.com", proxies={"http": proxy_url, "https": proxy_url})
-```
-
-When management password is set, pass it as `Authorization` header:
-
-```bash
-curl -H "Authorization: <password>" http://localhost:29888/api/best-proxy
-```
-
-## Preferred ECH Entry IP Automation
-
-Preferred ECH entry-IP management now has two modes.
-
-Primary local mode:
-
-- keep an `ech_worker` connector template in local `connectors`
-- let `EasyProxy` generate preferred entry-IP connector variants locally
-- keep those generated connectors local to the current runtime host
-- no write-back to `MiSub` is required for the local-only flow
-
-Management API for the local generation flow:
-
-- `POST /api/connectors/config/:name/preferred-ips/refresh`
-
-Request body example:
-
-```json
-{
-  "top_count": 5,
-  "latency_threads": 200,
-  "latency_samples": 4,
-  "max_loss_rate": 0,
-  "all_ip": false
-}
-```
-
-Runtime packaging:
-
-- the Docker image now contains:
-  - `/usr/local/bin/ech-workers`
-  - `/usr/local/bin/cfst`
-  - `/usr/share/easyproxy/cfst/ip.txt`
-
-Local generator runtime config lives under:
-
-- `source_sync.connector_runtime.preferred_ip.*`
-
-Secondary migration/ops mode:
-
-- the monorepo script below still exists when you intentionally want to
-  regenerate preferred connector entries and write them back into a `MiSub`
-  profile:
-
-- script:
-  - `deploy/service/base/scripts/update_ech_preferred_ips.ps1`
-
-What the script does:
-
-- runs `CloudflareSpeedTest`
-- selects the top `N` Cloudflare IPs for the worker entry layer
-- generates `kind=connector` + `connector_type=ech_worker` sources
-- optionally writes those sources back into the target `MiSub` profile
-- saves run artifacts under:
-  - `tmp/ech-workers-cloudflare/preferred-ip/<timestamp>`
-
-Configuration resolution:
-
-- `-TopologyPath` selects the non-secret deployment topology
-- profile and public URL values may be overridden explicitly
-- ECH and MiSub credentials are resolved only from the environment references
-  named by topology; they are never accepted as command arguments
-- the script does not search `AIRead` or any legacy private-archive path
-- generated artifacts contain speed-test inputs/results and a redacted summary,
-  never connector tokens, MiSub data exports, or authenticated API payloads
-
-Important detail:
-
-- for the ECH worker case, the script uses generic Cloudflare `:443` latency
-  sorting from `CloudflareSpeedTest`
-- it does not rely on worker-root HTTP response codes, because the worker root
-  is not a stable `CloudflareSpeedTest` HTTPing target
-
-Typical reuse of an existing result file for a `MiSub`-managed profile:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\update_ech_preferred_ips.ps1 `
-  -TopologyPath .\topology.yaml `
-  -PreferCustomDomain `
-  -ReuseResultCsvPath .\tmp\ech-workers-cloudflare\preferred-ip\result.csv `
-  -ApplyToMiSub
-```
-
-Typical full run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\service\base\scripts\update_ech_preferred_ips.ps1 `
-  -TopologyPath .\topology.yaml `
-  -PreferCustomDomain `
-  -TopCount 5 `
-  -ApplyToMiSub
-```
-
-Useful override flags:
-
-- `-TopologyPath`
-- `-ProfileId`
-- `-WorkerUrl`
-- `-PreferCustomDomain`
-- `-CustomDomainUrl`
-- `-MiSubBaseUrl`
-- `-TopCount`
-- `-ReuseResultCsvPath`
-- `-AllIP`
-
-`-PreferCustomDomain` uses an explicit `-CustomDomainUrl` when supplied;
-otherwise the caller must provide the deployed custom-domain URL. No
-production Worker hostname is hardcoded as a credential or topology fallback.
-
-Recommended custom-domain migration order:
-
-1. Deploy `workers/ech-workers-cloudflare` with the custom-domain route
-   configured in your topology.
-2. Validate that both the custom domain and `workers.dev` still complete the
-   authenticated WebSocket handshake.
-3. Run `update_ech_preferred_ips.ps1` with `-PreferCustomDomain -ApplyToMiSub`
-   so the managed `easyproxies-ech-runtime` profile rewrites its connector
-   `input/url` to the custom domain while preserving the selected `server_ip`
-   values.
-4. Rerun `deploy/service/base/scripts/validate-easy-proxy-runtime.ps1`.
-5. Only after end-to-end validation should `workers.dev` stop being referenced
-   as the primary machine-consumer URL.
-
-## Runtime Configuration Layout
-
-- Subscription refresh settings use the nested `subscription_refresh.*` structure.
-- Source-sync settings now live under `source_sync.*`.
-- Manifest connector execution settings now live under
-  `source_sync.connector_runtime.*`.
-- The compose service name is `easy-proxy-monorepo-service`, and the
-  `easy-proxy://easy-proxy-monorepo-service:29888` integration contract is the
-  canonical node-local reference for the monorepo deployment.
+更多操作见 [运维速查](../../../EASYPROXY_AI_OPERATIONS.md)；隔离测试入口是 [Local Server 验收脚本](scripts/validate-local-server-device-profiles.ps1)。

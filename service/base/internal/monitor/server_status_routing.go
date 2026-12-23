@@ -400,5 +400,3 @@ func (s *Server) handleSourceSyncSourceHealth(w http.ResponseWriter, r *http.Req
 		"total_sources": len(sources),
 	})
 }
-
-// nodePayload is the JSON request body for node CRUD operations.

@@ -62,7 +62,7 @@ func TestAvailableMembersRequireEffectivePreferredProtocol(t *testing.T) {
 		PreferredProtocolFamilies: []string{"hysteria2", "tuic"},
 		RequireAvailablePreferred: true,
 	}
-	candidates := p.availableMembersLocked(time.Now(), N.NetworkUDP, nil, nil, nil, false, false, nil, directive)
+	candidates, _ := p.availableMembersLocked(time.Now(), N.NetworkUDP, nil, nil, nil, nil, directive)
 	if len(candidates) != 1 || candidates[0].tag != "healthy-native" {
 		t.Fatalf("required native UDP candidates = %+v", candidates)
 	}

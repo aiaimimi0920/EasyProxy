@@ -7,6 +7,7 @@ import (
 	"easy_proxies/internal/config"
 )
 
+// refreshLoop handles manual requests and reschedules periodic refreshes on config changes.
 func (m *Manager) refreshLoop() {
 	interval := m.currentInterval()
 	ticker := time.NewTicker(interval)
@@ -159,7 +160,3 @@ func (m *Manager) currentIntervalLocked() time.Duration {
 	}
 	return interval
 }
-
-// doRefresh performs a single refresh operation.
-// It rebuilds the in-memory runtime source set and keeps remote/fallback nodes
-// out of the persistent local store.

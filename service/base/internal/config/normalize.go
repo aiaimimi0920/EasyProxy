@@ -9,6 +9,64 @@ import (
 	"strings"
 )
 
+// normalizeNode keeps URI keys and credential defaults identical on startup and reload.
+func (c *Config) normalizeNode(idx int) error {
+	node := &c.Nodes[idx]
+	node.Name = strings.TrimSpace(node.Name)
+	node.URI = NormalizeProxyURIInput(strings.TrimSpace(node.URI), c.SourceSync.DefaultDirectProxyScheme)
+	if node.URI == "" {
+		return fmt.Errorf("node %d is missing uri", idx)
+	}
+	if node.Name == "" {
+		if parsed, err := url.Parse(node.URI); err == nil && parsed.Fragment != "" {
+			node.Name = parsed.Fragment
+			if decoded, err := url.QueryUnescape(parsed.Fragment); err == nil {
+				node.Name = decoded
+			}
+		}
+	}
+	if node.Name == "" {
+		node.Name = fmt.Sprintf("node-%d", idx)
+	}
+	if c.Mode != "pool" && node.Username == "" {
+		node.Username = c.MultiPort.Username
+		node.Password = c.MultiPort.Password
+	}
+	return nil
+}
+
+// Zero signals uint16 exhaustion, not permission to bind an ephemeral port.
+func (c *Config) availablePort(start uint16, reserved map[uint16]bool) (uint16, bool) {
+	for port := start; port != 0; port++ {
+		if !reserved[port] && isPortAvailable(c.MultiPort.Address, port) {
+			return port, true
+		}
+	}
+	return 0, false
+}
+
+func (c *Config) assignNodePort(node *NodeConfig, cursor *uint16, reserved map[uint16]bool) error {
+	if node.Port != 0 {
+		return nil
+	}
+	port := *cursor
+	if c.Mode != "pool" {
+		var ok bool
+		port, ok = c.availablePort(port, reserved)
+		if !ok {
+			return fmt.Errorf("no available ports found starting from %d", c.MultiPort.BasePort)
+		}
+		if reserved != nil {
+			reserved[port] = true
+		}
+	}
+	node.Port = port
+	*cursor = port + 1
+	return nil
+}
+
+// normalizeInternal re-reads nodes_file when subscriptions are absent. Reload
+// skips remote fetches; the caller merges persisted and runtime nodes.
 func (c *Config) normalizeInternal(skipSubscriptionFetch bool) error {
 	if err := c.applyDefaults(); err != nil {
 		return err
@@ -73,51 +131,11 @@ func (c *Config) normalizeInternal(skipSubscriptionFetch bool) error {
 	}
 	portCursor := c.MultiPort.BasePort
 	for idx := range c.Nodes {
-		c.Nodes[idx].Name = strings.TrimSpace(c.Nodes[idx].Name)
-		c.Nodes[idx].URI = NormalizeProxyURIInput(strings.TrimSpace(c.Nodes[idx].URI), c.SourceSync.DefaultDirectProxyScheme)
-
-		if c.Nodes[idx].URI == "" {
-			return fmt.Errorf("node %d is missing uri", idx)
+		if err := c.normalizeNode(idx); err != nil {
+			return err
 		}
-
-		// Auto-extract name from URI fragment (#name) if not provided
-		if c.Nodes[idx].Name == "" {
-			if parsed, err := url.Parse(c.Nodes[idx].URI); err == nil && parsed.Fragment != "" {
-				// URL decode the fragment to handle encoded characters
-				if decoded, err := url.QueryUnescape(parsed.Fragment); err == nil {
-					c.Nodes[idx].Name = decoded
-				} else {
-					c.Nodes[idx].Name = parsed.Fragment
-				}
-			}
-		}
-
-		// Fallback to default name if still empty
-		if c.Nodes[idx].Name == "" {
-			c.Nodes[idx].Name = fmt.Sprintf("node-%d", idx)
-		}
-
-		// Auto-assign port in multi-port/hybrid mode, skip occupied ports
-		if c.Nodes[idx].Port == 0 && (c.Mode == "multi-port" || c.Mode == "hybrid") {
-			for !isPortAvailable(c.MultiPort.Address, portCursor) {
-				log.Printf("⚠️  Port %d is in use, trying next port", portCursor)
-				portCursor++
-				if portCursor > 65535 {
-					return fmt.Errorf("no available ports found starting from %d", c.MultiPort.BasePort)
-				}
-			}
-			c.Nodes[idx].Port = portCursor
-			portCursor++
-		} else if c.Nodes[idx].Port == 0 {
-			c.Nodes[idx].Port = portCursor
-			portCursor++
-		}
-
-		if c.Mode == "multi-port" || c.Mode == "hybrid" {
-			if c.Nodes[idx].Username == "" {
-				c.Nodes[idx].Username = c.MultiPort.Username
-				c.Nodes[idx].Password = c.MultiPort.Password
-			}
+		if err := c.assignNodePort(&c.Nodes[idx], &portCursor, nil); err != nil {
+			return err
 		}
 	}
 	if c.DatabasePath == "" {
@@ -139,12 +157,9 @@ func (c *Config) normalizeInternal(skipSubscriptionFetch bool) error {
 		for idx := range c.Nodes {
 			if c.Nodes[idx].Port == poolPort {
 				// Find next available port
-				newPort := c.Nodes[idx].Port + 1
-				for usedPorts[newPort] || !isPortAvailable(c.MultiPort.Address, newPort) {
-					newPort++
-					if newPort > 65535 {
-						return fmt.Errorf("no available port for node %q after conflict with pool port %d", c.Nodes[idx].Name, poolPort)
-					}
+				newPort, ok := c.availablePort(poolPort+1, usedPorts)
+				if !ok {
+					return fmt.Errorf("no available port for node %q after conflict with pool port %d", c.Nodes[idx].Name, poolPort)
 				}
 				log.Printf("⚠️  Node %q port %d conflicts with pool port, reassigned to %d", c.Nodes[idx].Name, poolPort, newPort)
 				usedPorts[newPort] = true
@@ -199,24 +214,8 @@ func (c *Config) NormalizeWithPortMap(portMap map[string]uint16) error {
 	// First pass: normalize node identities and claim preserved ports. Preserved
 	// assignments take priority over stale ports carried by the new config.
 	for idx := range c.Nodes {
-		c.Nodes[idx].Name = strings.TrimSpace(c.Nodes[idx].Name)
-		c.Nodes[idx].URI = NormalizeProxyURIInput(strings.TrimSpace(c.Nodes[idx].URI), c.SourceSync.DefaultDirectProxyScheme)
-		if c.Nodes[idx].URI == "" {
-			return fmt.Errorf("node %d is missing uri", idx)
-		}
-
-		// Extract name from URI fragment if not provided
-		if c.Nodes[idx].Name == "" {
-			if parsed, err := url.Parse(c.Nodes[idx].URI); err == nil && parsed.Fragment != "" {
-				if decoded, err := url.QueryUnescape(parsed.Fragment); err == nil {
-					c.Nodes[idx].Name = decoded
-				} else {
-					c.Nodes[idx].Name = parsed.Fragment
-				}
-			}
-		}
-		if c.Nodes[idx].Name == "" {
-			c.Nodes[idx].Name = fmt.Sprintf("node-%d", idx)
+		if err := c.normalizeNode(idx); err != nil {
+			return err
 		}
 
 		if multiPortMode {
@@ -255,29 +254,8 @@ func (c *Config) NormalizeWithPortMap(portMap map[string]uint16) error {
 	// Third pass: assign new ports for nodes without preserved ports.
 	portCursor := c.MultiPort.BasePort
 	for idx := range c.Nodes {
-		if c.Nodes[idx].Port == 0 && multiPortMode {
-			// Find next available port that's not used
-			for usedPorts[portCursor] || !isPortAvailable(c.MultiPort.Address, portCursor) {
-				portCursor++
-				if portCursor > 65535 {
-					return fmt.Errorf("no available ports found starting from %d", c.MultiPort.BasePort)
-				}
-			}
-			c.Nodes[idx].Port = portCursor
-			usedPorts[portCursor] = true
-			log.Printf("📌 Assigned new port %d for node %q", portCursor, c.Nodes[idx].Name)
-			portCursor++
-		} else if c.Nodes[idx].Port == 0 {
-			c.Nodes[idx].Port = portCursor
-			portCursor++
-		}
-
-		// Apply default credentials
-		if c.Mode == "multi-port" || c.Mode == "hybrid" {
-			if c.Nodes[idx].Username == "" {
-				c.Nodes[idx].Username = c.MultiPort.Username
-				c.Nodes[idx].Password = c.MultiPort.Password
-			}
+		if err := c.assignNodePort(&c.Nodes[idx], &portCursor, usedPorts); err != nil {
+			return err
 		}
 	}
 
@@ -333,9 +311,6 @@ func (c *Config) normalizeLocalServer() error {
 		}
 		migratedPassword = true
 	}
-	if len(password) == 0 {
-		return errors.New("local_server.auth.password is required when local_server.enabled=true")
-	}
 	if strings.IndexByte(password, 0) >= 0 {
 		return errors.New("local_server.auth.password must not contain NUL")
 	}
@@ -363,5 +338,3 @@ func (c *Config) normalizeLocalServer() error {
 	c.Management.Password = password
 	return nil
 }
-
-// ManagementEnabled reports whether the monitoring endpoint should run.

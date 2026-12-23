@@ -78,24 +78,3 @@ func (s *sharedMemberState) isTransportBlacklisted(network string, now time.Time
 	}
 	return s.udp.blacklisted
 }
-
-func (s *sharedMemberState) forceReleaseTransport(network string) {
-	if network == N.NetworkUDP {
-		s.mu.Lock()
-		s.udp = transportFailureState{}
-		s.mu.Unlock()
-		return
-	}
-	s.entryMu.Lock()
-	defer s.entryMu.Unlock()
-	s.mu.Lock()
-	s.failures = 0
-	s.lastFailAt = time.Time{}
-	s.failedDests = nil
-	s.blacklisted = false
-	s.blacklistedUntil = time.Time{}
-	s.mu.Unlock()
-	if entry := s.entry.Load(); entry != nil {
-		entry.ClearBlacklist()
-	}
-}

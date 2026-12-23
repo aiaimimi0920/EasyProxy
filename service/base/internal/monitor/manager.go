@@ -464,7 +464,3 @@ func parseProbeTarget(raw string) (ProbeTargetSpec, error) {
 func (m *Manager) SetLogger(logger Logger) {
 	m.logger = logger
 }
-
-// StartPeriodicHealthCheck starts a background goroutine that periodically checks all nodes.
-// interval: how often to check (e.g., 30 * time.Second)
-// timeout: timeout for each probe (e.g., 10 * time.Second)

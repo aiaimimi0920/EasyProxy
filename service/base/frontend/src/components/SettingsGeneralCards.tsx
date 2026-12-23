@@ -346,11 +346,11 @@ export default function SettingsGeneralCards({ settings, updateField, localServe
           <input
             type="text"
             className="input input-md w-full bg-base-200/50 focus:bg-base-100 transition-colors focus:border-primary/50"
-            placeholder="为空则无需密码"
+            placeholder="仅本机回环地址可留空"
             value={settings.management_password}
             onChange={(e) => updateField('management_password', e.target.value)}
           />
-          <p className="label text-base-content/50 mt-1">为空则不需要登录密码</p>
+          <p className="label text-base-content/50 mt-1">管理服务监听非回环地址时必须设置密码。</p>
         </fieldset>}
       </div>
 
@@ -363,7 +363,7 @@ export default function SettingsGeneralCards({ settings, updateField, localServe
             </svg>
           </div>
           <div>
-            <h3 className="font-bold text-lg text-base-content">GeoIP 地域分区</h3>
+            <h3 className="font-bold text-lg text-base-content">GeoIP 地区识别</h3>
             <p className="text-xs text-base-content/50 font-medium">节点地域解析与自动更新</p>
           </div>
         </div>
@@ -371,7 +371,7 @@ export default function SettingsGeneralCards({ settings, updateField, localServe
         <label className="flex items-center justify-between cursor-pointer gap-4 bg-base-200/30 p-4 rounded-xl border border-base-200 hover:border-base-300 transition-colors">
           <div>
             <span className="font-semibold text-base-content/90 block mb-0.5">启用 GeoIP</span>
-            <p className="text-xs text-base-content/50 m-0">按地域自动分组节点</p>
+            <p className="text-xs text-base-content/50 m-0">使用本地数据库查询 IP 所属国家或地区</p>
           </div>
           <input
             type="checkbox"

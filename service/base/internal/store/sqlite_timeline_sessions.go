@@ -123,5 +123,3 @@ func (s *sqliteStore) DeleteSessionsBeforeGeneration(ctx context.Context, genera
 	_, err := s.conn().ExecContext(ctx, "DELETE FROM sessions WHERE credential_generation < ?", generation)
 	return err
 }
-
-// ===================== Local Server devices / profiles / mappings =====================

@@ -475,5 +475,3 @@ func (e *entry) restorePersistedState(state PersistedState) {
 	e.lastSpeedDown = state.TotalDownload
 	e.lastSpeedAt = now
 }
-
-// RecordFailure updates failure counters with destination info.

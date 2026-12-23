@@ -11,6 +11,14 @@ import (
 	"easy_proxies/internal/config"
 )
 
+func (state *proxyCompatState) serviceFeedbackForNode(hostID, nodeTag string) (proxyCompatServiceFeedback, bool) {
+	return state.serviceFeedbackForRef(hostID, proxyCompatServiceFeedbackRef{
+		Key:        proxyCompatServiceFeedbackKey(proxyCompatFeedbackScopeNode, nodeTag),
+		ScopeKind:  proxyCompatFeedbackScopeNode,
+		ScopeValue: strings.TrimSpace(nodeTag),
+	})
+}
+
 func TestHandleGatewayStatusReturnsReporterSnapshot(t *testing.T) {
 	s := &Server{}
 	s.SetGatewayReporter(gatewayReporterStub{status: map[string]any{

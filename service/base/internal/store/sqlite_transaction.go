@@ -32,5 +32,3 @@ func (s *sqliteStore) WithTx(ctx context.Context, fn func(tx Store) error) error
 	}
 	return tx.Commit()
 }
-
-// ===================== Helpers =====================

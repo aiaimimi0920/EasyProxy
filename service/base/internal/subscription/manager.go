@@ -87,19 +87,6 @@ func WithStore(s store.Store) Option {
 	return func(m *Manager) { m.store = s }
 }
 
-// WithConnectorRuntime overrides the default connector runtime manager.
-func WithConnectorRuntime(rt ConnectorRuntime) Option {
-	return func(m *Manager) { m.connectorRuntime = rt }
-}
-
-func withPreferredIPSelector(selector preferredIPRuntimeSelector) Option {
-	return func(m *Manager) { m.preferredIPSelector = selector }
-}
-
-func withRefreshReloader(reloader refreshReloader) Option {
-	return func(m *Manager) { m.refreshReloader = reloader }
-}
-
 // Ensure Manager implements boxmgr.ConfigUpdateListener.
 var _ boxmgr.ConfigUpdateListener = (*Manager)(nil)
 
@@ -417,6 +404,3 @@ func (m *Manager) SourceSyncStatus() monitor.SourceSyncStatus {
 	defer m.mu.RUnlock()
 	return m.sourceSyncStatus
 }
-
-// refreshLoop runs the background loop that manages periodic and manual refreshes.
-// It dynamically reads config to decide whether to auto-refresh and at what interval.
