@@ -9,7 +9,7 @@ RUN npm ci
 COPY service/base/frontend/ ./
 RUN npm run build -- --outDir /tmp/frontend-dist
 
-FROM --platform=$BUILDPLATFORM golang:1.24 AS easy-builder
+FROM --platform=$BUILDPLATFORM golang:1.25 AS easy-builder
 ARG TARGETARCH
 WORKDIR /src/easy-proxy
 ARG GOPROXY=https://goproxy.cn,https://goproxy.io,direct
