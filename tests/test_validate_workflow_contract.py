@@ -102,13 +102,33 @@ class ValidateWorkflowContractTests(unittest.TestCase):
         for option in ("--admin-password", "--manifest-token", "--access-token", "--token"):
             self.assertNotIn(option, workflows)
 
-    def test_runtime_artifacts_are_readable_before_upload(self):
-        runtime_job = self.publish_ghcr_workflow.split("  runtime-e2e:", 1)[1]
-        permissions = runtime_job.index("Make runtime validation artifacts readable")
-        upload = runtime_job.index("Upload runtime validation artifacts")
+    def test_runtime_validation_pulls_published_digest_before_audit_can_rebuild(self):
+        publish, runtime = self.publish_ghcr_workflow.split("  runtime-e2e:", 1)
+        self.assertIn("service_digest: ${{ steps.build_service.outputs.digest }}", publish)
+        self.assertIn("SERVICE_DIGEST: ${{ needs.publish.outputs.service_digest }}", runtime)
+        pull = runtime.index('docker pull "${SERVICE_IMAGE}@${SERVICE_DIGEST}"')
+        tag = runtime.index('docker tag "${SERVICE_IMAGE}@${SERVICE_DIGEST}" "${SERVICE_IMAGE}:${RELEASE_TAG}"')
+        self.assertLess(pull, tag)
+        self.assertLess(tag, runtime.index("validate-easy-proxy-runtime.ps1"))
 
-        self.assertLess(permissions, upload)
-        self.assertIn("sudo chmod -R a+rX tmp/easy-proxy-runtime-validation", runtime_job)
+    def test_runtime_artifacts_publish_only_successful_top_level_reports(self):
+        runtime_job = self.publish_ghcr_workflow.split("  runtime-e2e:", 1)[1]
+        self.assertNotIn("sudo chmod -R", runtime_job)
+        self.assertNotIn("continue-on-error", runtime_job)
+        run = "${{ github.run_id }}-${{ github.run_attempt }}"
+        reports = [
+            ("runtime", "easy-proxy-runtime-validation", "runtime", "summary.json"),
+            ("profiles", "local-server-device-profile-validation", "local-server", "evidence.json"),
+        ]
+        uploads = runtime_job.split("      - name: Upload ")[1:]
+        self.assertEqual(len(uploads), len(reports))
+        for upload, (step, root, prefix, report) in zip(uploads, reports):
+            validation_id = f"{prefix}-{run}"
+            self.assertIn(f'-ValidationId "{validation_id}"', runtime_job)
+            self.assertIn(f"steps.{step}.outcome == 'success'", upload)
+            paths = [line.strip() for line in upload.splitlines() if line.strip().startswith("path:")]
+            self.assertEqual(paths, [f"path: tmp/{root}/{validation_id}/{report}"])
+            self.assertIn("if-no-files-found: error", upload)
 
     def test_misub_resources_use_strict_lifecycle_cli(self):
         self.assertIn('easyproxyctl" cloud "$mode"', self.cloudflare_workflow)

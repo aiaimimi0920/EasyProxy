@@ -139,6 +139,7 @@ jobs:
       target: ${{ steps.prep.outputs.target }}
       release_tag: ${{ steps.prep.outputs.release_tag }}
       platforms: ${{ steps.prep.outputs.platforms }}
+      service_digest: ${{ steps.build_service.outputs.digest }}
     concurrency:
       group: ghcr-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.target || 'both' }}
       cancel-in-progress: false
@@ -324,6 +325,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The audit helper builds missing images locally. Seed this fresh runner with the published digest.
+      - name: Pull the published service for runtime validation
+        shell: bash
+        env:
+          SERVICE_IMAGE: ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service
+          SERVICE_DIGEST: ${{ needs.publish.outputs.service_digest }}
+          RELEASE_TAG: ${{ needs.publish.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          docker pull "${SERVICE_IMAGE}@${SERVICE_DIGEST}"
+          docker tag "${SERVICE_IMAGE}@${SERVICE_DIGEST}" "${SERVICE_IMAGE}:${RELEASE_TAG}"
+
       - name: Materialize runtime config for validation
         shell: pwsh
         env:
@@ -344,14 +357,18 @@ jobs:
           python -m pip install PyYAML requests
 
       - name: Run end-to-end EasyProxy runtime validation
+        id: runtime
         shell: pwsh
         run: |
           .\deploy\service\base\scripts\validate-easy-proxy-runtime.ps1 `
+            -ValidationId "runtime-${{ github.run_id }}-${{ github.run_attempt }}" `
             -ConfigPath $env:EASYPROXY_RUNTIME_CONFIG_PATH `
             -Image "ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service:${{ needs.publish.outputs.release_tag }}" `
             -KeepArtifacts
 
       - name: Run Local Server device Profile validation
+        id: profiles
+        if: ${{ !cancelled() && (steps.runtime.outcome == 'success' || steps.runtime.outcome == 'failure') }}
         shell: pwsh
         run: |
           ./deploy/service/base/scripts/validate-local-server-device-profiles.ps1 `
@@ -359,29 +376,22 @@ jobs:
             -ValidationId "local-server-${{ github.run_id }}-${{ github.run_attempt }}" `
             -KeepArtifacts
 
-      - name: Make runtime validation artifacts readable
-        if: ${{ always() }}
-        shell: bash
-        run: |
-          if [[ -d tmp/easy-proxy-runtime-validation ]]; then
-            sudo chmod -R a+rX tmp/easy-proxy-runtime-validation
-          fi
-
+      # Never publish scenario directories: they can contain node URIs, SQLite data and raw logs.
       - name: Upload runtime validation artifacts
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: easyproxy-runtime-validation-${{ needs.publish.outputs.release_tag }}
-          path: tmp/easy-proxy-runtime-validation
-          if-no-files-found: ignore
+          path: tmp/easy-proxy-runtime-validation/runtime-${{ github.run_id }}-${{ github.run_attempt }}/summary.json
+          if-no-files-found: error
 
       - name: Upload Local Server validation artifacts
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.profiles.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: easyproxy-local-server-validation-${{ needs.publish.outputs.release_tag }}
-          path: tmp/local-server-device-profile-validation
-          if-no-files-found: ignore
+          path: tmp/local-server-device-profile-validation/local-server-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
+          if-no-files-found: error
 
       - name: Runtime validation summary
         shell: bash
