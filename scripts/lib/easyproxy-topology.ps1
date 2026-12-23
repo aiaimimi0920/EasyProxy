@@ -33,7 +33,7 @@ function Invoke-EasyProxyCtl {
         }
     }
     else {
-        throw 'easyproxyctl is unavailable. Install a release binary or Go 1.24+.'
+        throw 'easyproxyctl is unavailable. Install a release binary or Go 1.25+.'
     }
 
     if ($LASTEXITCODE -ne 0) {

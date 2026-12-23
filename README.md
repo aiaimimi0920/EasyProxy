@@ -115,7 +115,7 @@ Prerequisites:
 
 - Windows PowerShell 5.1 or PowerShell 7;
 - Docker with `docker compose`;
-- `easyproxyctl`, or Go 1.24+ while running from a source checkout.
+- `easyproxyctl`, or Go 1.25+ while running from a source checkout.
 
 Build and start from source:
 
