@@ -96,7 +96,14 @@ export function suiteChecks(ctx,exit,receipt) {
 // audit and promotion. A skipped code module does not skip the release metadata or data.
 export function suiteAdapter(root, probe=edgeProbe, execute=executeSuite) {
   let reuse=false, bytes, checks, digest;
-  const publish=async ctx=>{requireOk(!checks && hash(bytes)===digest); checks=await execute(root,ctx,bytes,reuse);};
+  const publish=async ctx=>{
+    requireOk(!checks && hash(bytes)===digest && ctx.request.action==='update' &&
+      ctx.request.environment==='sba-pilot-1224' && ctx.request.configuration.bucketName==='ep-sba-pilot-1224-store' &&
+      ctx.request.previous.sourceSha==='8f63304ebdcbcea6d565b798d750b47f7e585dec');
+    checks=await execute(root,ctx,bytes,reuse);
+    // Isolated drill only: lose the acknowledgement AFTER the child exited with verified success.
+    ctx.unconfirmed('EASYPROXY_SBA_COMMIT_UNKNOWN');
+  };
   const observe=async ctx=>{
     const live=await probe(ctx);
     const expected=checks?ctx.request:ctx.request.previous;
