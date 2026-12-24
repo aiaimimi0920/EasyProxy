@@ -13,6 +13,7 @@ from deploy import stage_checks
 from diagnostics import StageError, phase
 from misub_sync import sync_misub
 from refresh_context import REFRESH_SECRETS, require
+from refresh_metrics import timed
 from sealed_box import secret_value
 from sources import inspect_checkout
 from suite_config import SuiteConfig
@@ -21,7 +22,7 @@ from worker_api import credential
 
 
 def refresh_suite(config: SuiteConfig, release: dict, root: Path, image: AuditImage,
-                  bodies: dict[str, bytes], output: Path, *, credentials: dict) -> dict:
+                  bodies: dict[str, bytes], output: Path, *, credentials: dict, refresh_inputs=None) -> dict:
     require(type(config) is SuiteConfig and type(image) is AuditImage
             and image.source_sha == release["sourceSha"] and image.repository == config.repository)
     require(root.is_absolute() and root.resolve(strict=True) == root and output.is_absolute()
@@ -44,8 +45,16 @@ def refresh_suite(config: SuiteConfig, release: dict, root: Path, image: AuditIm
             **({"inventory": config.inventory} if config.custom_worker_origin is not None else {}))
         # Recheck and acquire atomically after all local preparation. An update
         # between selector and here must reject, never refresh the new SHA using old code.
-        permit = owner.begin("refresh", release, previous=release)
         artifacts = ArtifactStore(store)
+        checks = {"candidate-verified": True, "stable-verified": True, "misub-refreshed": True}
+        business = None
+        if refresh_inputs is not None:
+            from business_refresh import BusinessRefresh
+            with timed("REUSE"), phase("VERIFY"):
+                business = BusinessRefresh(owner, artifacts, public, config, release, image, bodies, credentials, *refresh_inputs)
+                if business.reuse(root):
+                    return {"checks": checks}
+        permit = owner.begin("refresh", release, previous=release)
         audit_started = audit_stopped = False
         try:
             with phase("CANDIDATE"):
@@ -67,7 +76,10 @@ def refresh_suite(config: SuiteConfig, release: dict, root: Path, image: AuditIm
             raise
         try:
             with phase("PROMOTION"):
-                promoted = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root)
+                promoted = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root,
+                                             **({"reconcile": True} if business else {}))
+                if business:
+                    business.published(owner, permit, promoted)
         except StageError as error:
             # 数量门禁或公开产物读取失败可能发生在晋级前；成功 audit 已确认清理。
             # PUBLIC_UNKNOWN 也可能发生在写入后，原 Permit 的阶段栅栏必须拒绝此时释放。
@@ -76,9 +88,11 @@ def refresh_suite(config: SuiteConfig, release: dict, root: Path, image: AuditIm
                     owner.abort_unpublished_refresh(permit)
             raise
         stage_checks(promoted, {"candidate-verified", "stable-verified"})
-        synchronized = sync_misub(owner, permit, candidate, audit, public, root, config.inventory,
-            admin_password=credentials["EASYPROXY_MISUB_ADMIN_PASSWORD"],
-            manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"])
+        with timed("SYNC"):
+            synchronized = sync_misub(owner, permit, candidate, audit, public, root, config.inventory,
+                admin_password=credentials["EASYPROXY_MISUB_ADMIN_PASSWORD"],
+                manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"],
+                **({"business": business} if business else {}))
         stage_checks(synchronized, {"misub-refreshed"})
         verified = verify_public(config, release, root)
         stage_checks(verified, {"release-versions-verified", "published-subscriptions-verified", "pages-frontend-verified"})
@@ -86,8 +100,9 @@ def refresh_suite(config: SuiteConfig, release: dict, root: Path, image: AuditIm
                 and verified.get("manifestSha256") == promoted.get("manifestSha256")
                 and verified.get("counts") == promoted.get("counts"))
         inspect_checkout(root, config.repository, release["sourceSha"])
-        checks = {"candidate-verified": True, "stable-verified": True, "misub-refreshed": True}
-        owner.commit_verified(permit, checks)
+        if business:
+            business.save(permit, audit)
+        owner.commit_verified(permit, checks, **({"reconcile": True} if business else {}))
         return {"checks": checks}
     finally:
         if public is not None:

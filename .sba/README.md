@@ -64,6 +64,25 @@ SDK 只包裹一次整套业务发布；`target-0` 不是其他资源或 writer 
 离线联测：将 `SPRINGBOK_SDK_PATH` 设为已审核的 SpringBok `sdk/application.mjs` 的本机绝对路径，
 执行 `node --test .sba/tests/sdk-suite.test.mjs`；未配置时跨仓用例会跳过。另运行 `.sba/tests` 下 Python 测试。
 
+## 1.2.0 业务刷新与生产准入
+
+见 [业务阶段、复用与写后核验](aggregator.md#业务阶段与差异刷新)。这是源码合同，不是已上线声明。
+`refresh-reused` 与 SDK 的 `skip: ["edge-code"]` 相互独立；版本变化不借用旧版审计或绕过迁移。
+
+1. 先确认同一生产实例、现网 SHA、上次成功回执与独验、R2 writer 空闲、无并发调度或外部编辑，
+   对照 GitHub environment ID、仓库 ID、owner、配置、七项资源摘要、仅 main 的部署规则和两个刷新工作流。
+   核对七个刷新秘密的**名称和实际归属**；另核 GitHub/Cloudflare 连接、R2 桶权限、管理凭据、
+   备份口令及有效期。不能从名称或旧成功记录推断权限，不复制试点 token，不向试点开放周期写入。
+2. 用获批提交进行隔离实例升级、独立验收和异常演练。生产前先让默认分支包含同一套调度和预检入口，
+   为生产环境单独绑定审核过的私有核验器目标、最小只读凭据和 `SBA_PREFLIGHT_POLICY` 精确范围。
+   用受保护的准确 SHA 进行无秘密预检、独立重建比对与私有制品审批，禁止复用试点 SHA 的批准。
+3. 在两个自然调度窗口外只提交同实例 `update`，核版本、资源未变、备份、业务检查与耗时，另做
+   `verify`。观察两条自然调度，核 stable/immutable 一致、缓存不可公开、MiSub 清单和 writer 空闲。
+   任何 UNKNOWN 先查原任务、锁与证据；不另发整套 update 来试探。
+4. 本版本不声明跨任务 `recover`。只有同一 bootstrap 仍存活、原执行子进程已退出且未留下结果，
+   才可能只读确认最终提交。执行器整体退出、部分发布或旧任务接管仍需独立的私有 `/inspect`、
+   `/transfer`、旧执行器终止证据和获批的恢复动作；`/modules` 或 Worker 标签不构成接管授权。
+
 ## 不变的操作边界
 
 - 固定批准源码与 gitlink，构建与状态放在源码外，不使用未提交工作树冒充发布版本。

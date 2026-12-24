@@ -101,6 +101,31 @@ def test_bootstrap_missing_child_receipt_is_unknown_not_success(bootstrap_input,
     assert value["diagnostics"]["failedStep"] == "result-missing" and isinstance(value["diagnostics"]["durationMs"], int)
 
 
+@pytest.mark.parametrize("outcome", ["missing", "unknown", "timeout"])
+def test_bootstrap_only_attempts_read_only_confirmation_after_exit(bootstrap_input, monkeypatch, outcome):
+    from request import SECRETS
+    _, task, _, request_path, result_path = bootstrap_input
+    request_path.write_text(json.dumps(fixture("update")), encoding="utf-8")
+    request = parse(fixture("update"))
+    env = {**dict.fromkeys(SECRETS, "fixture-credentials"), "RUNNER_TEMP": str(task),
+           "EP_PREPARED_SHA256": "a" * 64, "EP_REUSE_EDGE": "1", "EP_RESULT_NONCE": "untrusted"}
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((Path(args[3]).name, kwargs["env"]["EP_RESULT_NONCE"]))
+        if outcome == "timeout":
+            raise entry.subprocess.TimeoutExpired("execute.py", 123)
+        if outcome == "unknown":
+            write_result(result_path, request, status="unknown", checks={}, error_code="EASYPROXY_SBA_SYNC_UNKNOWN")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(entry.subprocess, "run", run)
+    assert entry.bootstrap(request_path, result_path, environment=env) == 1
+    assert json.loads(result_path.read_bytes())["status"] == "unknown"
+    assert [item[0] for item in calls] == ["execute.py"] + (["confirmed_result.py"] if outcome == "missing" else [])
+    assert len(set(item[1] for item in calls)) == 1 and len(calls[0][1]) == 64
+
+
 def test_structured_diagnostics_and_check_durations_follow_springbok_opt05_contract(tmp_path):
     request = parse(fixture())
     path = tmp_path / "result.json"

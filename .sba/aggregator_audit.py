@@ -100,6 +100,8 @@ def audit_candidate(owner: Coordinator, permit: Permit, candidate: Candidate, pu
     except OSError:
         raise ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_RESULT") from None
     require(value.get("container_cleanup_confirmed") is True, "AUDIT_CLEANUP")
+    from refresh_metrics import node_duration
+    node_duration(value.get("node_probe_ns"))
     expected = image_identity(image)
     require(value.get("validated_image") == image.image_id and value.get("image_identity") == {
         key: expected[key] for key in ("imageId", "sourceSha", "platform", "scope")}, "AUDIT_IMAGE")

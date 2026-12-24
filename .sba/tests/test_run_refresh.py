@@ -54,7 +54,7 @@ def driver(tmp_path, monkeypatch):
                     assert kwargs["registered_subscriptions"] == "sources"
                 if name == "publish":
                     assert args == (config, release, root, "audit-image", "candidate", output / "publish")
-                    assert kwargs == {"credentials": values}
+                    assert kwargs["credentials"] == values and kwargs["refresh_inputs"][0] == "sources"
                 return value
             return invoke
 

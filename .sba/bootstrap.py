@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import secrets
 import tempfile
 import time
 
@@ -43,13 +44,22 @@ def bootstrap(request_path: Path, result_path: Path, *, environment) -> int:
                 runtime = prepare_python(prepared / ".sba/requirements-linux.lock", output / "python")
         env = {**python_environment(output), **values, "RUNNER_TEMP": str(output)}
         if request.action in ("deploy", "update") and "EP_PREPARED_SHA256" in environment:
-            env.update(EP_PREPARED_SHA256=environment["EP_PREPARED_SHA256"],
+            env.update(EP_RESULT_NONCE=secrets.token_hex(32), EP_PREPARED_SHA256=environment["EP_PREPARED_SHA256"],
                        EP_REUSE_EDGE=environment["EP_REUSE_EDGE"], EP_PREPARED_PATH=str(temporary / "edge.approved"))
         with (output / "execution.private.log").open("xb") as log:
             result = subprocess.run([str(runtime.python), "-B", "-s", str(prepared / ".sba/execute.py"),
                 "--request", str(request_path), "--result", str(result_path), "--output", str(output / "operation"),
                 "--deadline", str(deadline)], env=env, cwd=output, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, timeout=remaining(deadline) + 120, check=False)
+        if (not result_path.exists() and not result_path.is_symlink() and "EP_RESULT_NONCE" in env
+                and result.returncode != 0 and deadline - time.monotonic() > 60):
+            # subprocess.run has reaped the child. Never rerun execute.py or resume on timeout, an
+            # explicit UNKNOWN receipt, or the mere presence of a completed deployment elsewhere.
+            with (output / "confirmation.private.log").open("xb") as log:
+                result = subprocess.run([str(runtime.python), "-B", "-s", str(prepared / ".sba/confirmed_result.py"),
+                    "--request", str(request_path), "--result", str(result_path), "--deadline", str(deadline)],
+                    env=env, cwd=output, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    timeout=remaining(deadline), check=False)
         if not result_path.exists():
             elapsed_ms = int((time.monotonic() - started) * 1000)
             write_result(result_path, request, status="unknown", checks={},

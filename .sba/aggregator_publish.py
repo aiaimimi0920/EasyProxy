@@ -15,6 +15,7 @@ import yaml
 
 from artifact_store import ArtifactError, ArtifactStore, MAX_BYTES, SOURCE_CACHE, is_source_cache, require
 from cloudflare_http import decode_object, secure_session
+from deadline import ExecutionDeadline
 from coordination import Coordinator, Permit, SHA, _encode
 from origins import approved_origin, inventory_origin
 from sources import inspect_checkout
@@ -115,6 +116,8 @@ class PublicArtifacts:
                     actual.extend(chunk)
                     require(len(actual) <= MAX_BYTES, "PUBLIC_UNKNOWN")
                 require(bytes(actual) == body, "PUBLIC_MISMATCH")
+        except ExecutionDeadline:
+            raise
         except (requests.RequestException, OSError):
             raise ArtifactError("EASYPROXY_SBA_ARTIFACT_PUBLIC_UNKNOWN") from None
         finally:
@@ -252,7 +255,7 @@ def validated_audit(owner: Coordinator, permit: Permit, candidate: Candidate, au
 
 def promote_candidate(owner: Coordinator, permit: Permit, store: ArtifactStore, public: PublicArtifacts,
                       candidate: Candidate, *, audit, root: Path,
-                      min_nodes: int = 1, min_sources: int = 1, sync_baseline=None) -> dict:
+                      min_nodes: int = 1, min_sources: int = 1, sync_baseline=None, reconcile=False) -> dict:
     state = _owned(owner, permit, store)
     uris, aggregator_sha = validated_audit(owner, permit, candidate, audit, root, public)
     bodies = dict(candidate.artifacts)
@@ -301,6 +304,20 @@ def promote_candidate(owner: Coordinator, permit: Permit, store: ArtifactStore, 
     for key, body in bodies.items():
         _put(owner, permit, store, public, key, body, prior.get(key))
     # The stable manifest is the final commit point. Partial stable writes never trigger rollback.
-    _put(owner, permit, store, public, "manifests/stable.json", encoded, previous)
+    try:
+        _put(owner, permit, store, public, "manifests/stable.json", encoded, previous)
+    except ArtifactError as exc:
+        if not reconcile or exc.args not in (("EASYPROXY_SBA_ARTIFACT_WRITE_UNKNOWN",),
+                                              ("EASYPROXY_SBA_ARTIFACT_PUBLIC_UNKNOWN",)):
+            raise
+        # Only the unique final manifest can establish the complete commit, never an individual blob.
+        owner.assert_owned(permit)
+        current, _, _ = _previous(store, public, release)
+        require(current.body == encoded and (not previous or current.etag != previous.etag), "STABLE_DRIFT")
+        public.verify("manifests/stable.json", encoded)
+        require(store.get("manifests/stable.json") == current, "STABLE_DRIFT")
+        owner.assert_owned(permit)
+        from refresh_metrics import recorded
+        recorded("r2-reconciled")
     return {"checks": {"candidate-verified": True, "stable-verified": True}, "runId": permit.operation_id,
             "manifestSha256": hashlib.sha256(encoded).hexdigest(), "counts": result["counts"]}

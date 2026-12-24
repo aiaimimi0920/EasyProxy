@@ -10,6 +10,7 @@ from application import execute
 from deadline import action_deadline
 from diagnostics import result_diagnostics, safe_error_code
 from refresh_context import manifest_release
+from refresh_metrics import collecting, durations, EVENTS
 from request import parse_request
 from result import write_result
 from sources import _git
@@ -28,8 +29,13 @@ def main():
     try:
         version = manifest_release(root, _git(root, "rev-parse", "HEAD"))["applicationVersion"]
         request = parse_request(args.request.read_bytes(), application_version=version)
-        with action_deadline(args.deadline):
+        with action_deadline(args.deadline), collecting() as metrics:
             result = execute(request, root, args.output, environment=os.environ)
+        if request.action in ("deploy", "update"):
+            timing = durations(metrics)
+            result["checks"].update(dict.fromkeys(timing, True))
+            result["checks"].update({"refresh-" + key: True for key in EVENTS if metrics.get(key)})
+            result["check_durations"] = {**(result.get("check_durations") or {}), **timing}
         elapsed_ms = int((time.monotonic() - started) * 1000)
         write_result(args.result, request, status="succeeded", checks=result["checks"],
                      lifecycle=result.get("lifecycle"),

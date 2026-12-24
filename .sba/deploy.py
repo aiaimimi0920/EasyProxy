@@ -66,7 +66,7 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
                  bodies: dict[str, bytes], output: Path, *, credentials: dict,
                  migration_settings: MiSubMigration | None = None,
                  recovery_request: ApplicationRequest | None = None, prepared_edge: bytes | None = None,
-                 reuse_edge: bool = False) -> dict:
+                 reuse_edge: bool = False, refresh_inputs=None, result_nonce=None) -> dict:
     """工具、批准根、镜像和本地候选由调用方先准备；本函数不跨进程交接 Permit。"""
     require(type(request) is ApplicationRequest and request.action in ("deploy", "update")
             and (request.action == "update") == (type(migration_settings) is MiSubMigration)
@@ -181,19 +181,26 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
         require(pages.get("origin") == config.pages_origin and pages.get("sourceSha") == release["sourceSha"]
                 and pages.get("applicationVersion") == release["applicationVersion"])
         artifacts = ArtifactStore(store)
+        business = None
+        if refresh_inputs is not None and recovery_request is None:
+            from business_refresh import BusinessRefresh
+            business = BusinessRefresh(owner, artifacts, public, config, release, image, bodies, credentials, *refresh_inputs)
         with phase("CANDIDATE"):
             candidate = publish_candidate(owner, permit, artifacts, public, bodies)
         with phase("AUDIT"):
             audit = audit_candidate(owner, permit, candidate, public, root, output / "audit", image=image)
         with phase("PROMOTION"):
             previous = {"sync_baseline": resume} if type(resume) is PublicationBaseline and resume.recovery == 'sync111' else {}
-            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root, **previous)
+            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root, **previous,
+                                          **({"reconcile": True} if business else {}))
+            if business:
+                business.published(owner, permit, promotion)
         stage_checks(promotion, {"candidate-verified", "stable-verified"})
         with phase("SYNC"):
             synchronized = sync_misub(owner, permit, candidate, audit, public, root, config.inventory,
                 admin_password=credentials["EASYPROXY_MISUB_ADMIN_PASSWORD"],
                 manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"],
-                **({"recovery_snapshot": SYNC_SNAPSHOT} if previous else {}))
+                **({"recovery_snapshot": SYNC_SNAPSHOT} if previous else {}), **({"business": business} if business else {}))
         stage_checks(synchronized, {"misub-refreshed"})
         with phase("VERIFY"):
             verified = verify_public(config, release, root)
@@ -206,7 +213,17 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
         if request.action == "update":
             checks.update({"backup-created": True, "data-preserved": True})
         with phase("COMMIT"):
-            owner.commit_verified(permit, checks)
+            if business:
+                from confirmed_result import seal
+
+                def checkpoint(state_digest):
+                    def receipt(proof):
+                        return seal(request, result_nonce, proof, state_digest)
+                    business.save(permit, audit, receipt=receipt if result_nonce else None)
+
+                owner.commit_verified(permit, checks, reconcile=True, before_commit=checkpoint)
+            else:
+                owner.commit_verified(permit, checks)
         return {"checks": checks}
     finally:
         if public is not None:

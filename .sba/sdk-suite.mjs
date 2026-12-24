@@ -78,8 +78,18 @@ export function suiteChecks(ctx,exit,receipt) {
   }
   requireOk(exit===0 && receipt.status==='succeeded' && Array.isArray(receipt.checks) && receipt.checks.every(row=>row.passed===true));
   const expected=['suite-published','service-ready',...(request.action==='update'?['backup-created','data-preserved']:[])];
-  requireOk(receipt.checks.length===expected.length && expected.every(id=>receipt.checks.some(row=>row.id===id)));
-  return receipt.checks;
+  const timers=['collect','subscriptions','nodes','audit','r2','misub','live-check'].map(k=>`refresh-${k}`);
+  const events=['r2','misub','commit','result'].map(k=>`refresh-${k}-reconciled`);
+  const seen=new Set(receipt.checks.map(row=>row.id));
+  requireOk(seen.size===receipt.checks.length && expected.every(id=>seen.has(id)));
+  return receipt.checks.map(({id,durationMs})=>{
+    requireOk(expected.includes(id)||events.includes(id)||timers.includes(id));
+    if(timers.includes(id)||durationMs!==undefined) {
+      requireOk(Number.isInteger(durationMs)&&durationMs>=0&&durationMs<=3600000);
+      return {id,passed:true,durationMs};
+    }
+    return {id,passed:true};
+  });
 }
 
 // The Python process exclusively owns the existing R2 permit, including D1 backup,

@@ -102,6 +102,13 @@ def result_diagnostics(error: Exception | None = None, *, failed_step: str | Non
 
 @contextmanager
 def phase(stage: str):
+    from refresh_metrics import timed
+    with timed(stage), _phase(stage):
+        yield
+
+
+@contextmanager
+def _phase(stage: str):
     if stage not in STAGES:
         raise ValueError("EASYPROXY_SBA_DIAGNOSTIC_REJECTED")
     try:

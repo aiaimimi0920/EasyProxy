@@ -44,14 +44,18 @@ test('SDK full and differential paths each enter the suite once; drift or lost A
           if(mode==='unknown') return suiteChecks(ctx,1,{...request,status:'unknown',errorCode:'EASYPROXY_SBA_SYNC_UNKNOWN',
             diagnostics:{failedStep:'sync'}});
           const ids=['suite-published','service-ready',...(mode==='deploy'?[]:['backup-created','data-preserved'])];
-          return suiteChecks(ctx,0,{...request,status:'succeeded',checks:ids.map(id=>({id,passed:true}))});});
+          return suiteChecks(ctx,0,{...request,status:'succeeded',checks:[...ids.map(id=>({id,passed:true})),
+            {id:'refresh-nodes',passed:true,durationMs:123},{id:'refresh-r2-reconciled',passed:true}]});});
       const result=await executeApplication({manifest,request,adapter,environment:{SBA_BUILD_DIR:dir},checkpoint:async e=>{
         events.push(e.status);if(mode==='lost'||(mode==='lostAfter'&&events.length===2))throw Error('missing ACK');
       }});
       assert.equal(writes,['lost','drift'].includes(mode)?0:1);
       assert.equal(result.status,mode==='drift'?'failed':['unknown','lost','lostAfter'].includes(mode)?'unknown':'succeeded',mode+': '+JSON.stringify(result));
       if(mode==='lostAfter')assert.deepEqual(events,['started','succeeded']);
-      if(result.status==='succeeded')assert.deepEqual(events,['started','succeeded']);
+      if(result.status==='succeeded'){
+        assert.deepEqual(events,['started','succeeded']);
+        assert.equal(result.checks.find(c=>c.id==='refresh-nodes').durationMs,123);
+      }
       else assert.equal(result.diagnostics.retryable,false);
       if(mode==='unknown')assert.equal(result.diagnostics.providerCode,'EASYPROXY_SBA_SYNC_UNKNOWN');
     }

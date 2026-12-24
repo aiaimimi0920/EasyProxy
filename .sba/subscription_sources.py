@@ -103,6 +103,10 @@ def load_registered_subscriptions(config, credentials: dict) -> list[dict]:
             rows = _d1_subscriptions(config, token)
         else:
             raise
+    return registered_sources(rows)
+
+
+def registered_sources(rows):
     result = []
     for row in rows:
         # A failed format probe must not prevent a later scheduled recovery.

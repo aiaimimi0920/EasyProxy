@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+import time
 
 from aggregator_build import SEED_SECRETS, build_aggregator
 from audit_image import build_image, build_runtime
@@ -109,6 +110,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         image = build_image(runtime, output / "image")
     with phase("SEALER"):
         sealer = build_sealer(root, request.config.repository, request.source_sha, tools, output / "sealer")
+    started = int(time.time())
     with phase("GENERATION"):
         bodies = build_aggregator(root, request.config.repository, request.source_sha, output / "generation",
                                   seed_secrets={key: values[key] for key in SEED_SECRETS}, previous_inputs=previous_inputs,
@@ -151,7 +153,9 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         recovery = {"recovery_request": request}
     with phase("PUBLISH"):
         result = deploy_suite(deployment, root, tools, image, sealer, bodies, output / "publish",
-                              credentials=values, migration_settings=migration, **recovery, **edge_inputs)
+                              credentials=values, migration_settings=migration, **recovery, **edge_inputs,
+                              **({"refresh_inputs": (registered, started), "result_nonce": environment.get("EP_RESULT_NONCE")}
+                                 if request.action in ("deploy", "update") else {}))
     if request.action == "repair":
         expected = {"suite-published": True, "service-ready": True}
         if migration_recovery or update_inputs:
