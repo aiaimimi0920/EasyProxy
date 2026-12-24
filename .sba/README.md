@@ -36,7 +36,7 @@ node ../SpringBok/pages/check-example.mjs .
    `taskId, draft, plan, expiresAt, confirmation`。响应丢失或状态未知时，先用原 `taskId` 查询
    `POST /deployments/state`，不要重发提交。
 
-## 1.1.3 试点的启用顺序
+## 1.1.3 全量与 1.1.4 差异试点的启用顺序
 
 这是候选合同，不是当前线上版本。`deploy` 和 `update` 必须由支持 `SBA_SDK`、检查点和制品计划的固定执行器发起。
 先在非默认分支审查工作流与提交，保护精确 SHA 标签，再在该标签运行无部署秘密的 `sba-preflight.yml`。
@@ -52,6 +52,9 @@ SDK 只包裹一次整套业务发布；`target-0` 不是其他资源或 writer 
 本仓保留独立实例 `sba-pilot-1224` 做真实部署与差异演练。它使用独立 D1、业务桶、环境、公开入口和秘密，
 只做本次部署的采集、审计和同步，不加入周期刷新注册表、不写 GitHub 刷新秘密。注册表含该实例或在配置时变化则拒绝。
 它的所有权标记额外含 `refreshEnabled: false`，旧刷新入口也会拒绝。不得对现有生产实例做中断演练。
+
+1.1.4 保持 1.1.3 的模块字节与 ABI，重新执行精确提交预检与独立审批。更新计划须显式列出 `skip: ["edge-code"]`，
+且执行端记录 `rebind-and-refresh` 前后检查点并读回四项业务检查；只有一个新版本号不能证明差异命中。
 
 离线联测：将 `SPRINGBOK_SDK_PATH` 设为已审核的 SpringBok `sdk/application.mjs` 的本机绝对路径，
 执行 `node --test .sba/tests/sdk-suite.test.mjs`；未配置时跨仓用例会跳过。另运行 `.sba/tests` 下 Python 测试。
