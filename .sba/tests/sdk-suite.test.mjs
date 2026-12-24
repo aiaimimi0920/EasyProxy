@@ -29,7 +29,7 @@ test('provider probe only accepts the single raw module and never follows redire
 test('SDK full and differential paths each enter the suite once; drift or lost ACK blocks publication',
   {skip:!process.env.SPRINGBOK_SDK_PATH},async()=>{
     const {executeApplication}=await import(pathToFileURL(process.env.SPRINGBOK_SDK_PATH));
-    for(const mode of ['deploy','full','reuse','drift','lost','unknown']){
+    for(const mode of ['deploy','full','reuse','drift','lost','lostAfter','unknown']){
       const dir=await mkdtemp(join(tmpdir(),'ep-sdk-'));
       const reuse=!['full','deploy'].includes(mode);
       if(!reuse)await writeFile(join(dir,'module-edge-code'),bytes);
@@ -46,10 +46,11 @@ test('SDK full and differential paths each enter the suite once; drift or lost A
           const ids=['suite-published','service-ready',...(mode==='deploy'?[]:['backup-created','data-preserved'])];
           return suiteChecks(ctx,0,{...request,status:'succeeded',checks:ids.map(id=>({id,passed:true}))});});
       const result=await executeApplication({manifest,request,adapter,environment:{SBA_BUILD_DIR:dir},checkpoint:async e=>{
-        events.push(e.status);if(mode==='lost')throw Error('missing ACK');
+        events.push(e.status);if(mode==='lost'||(mode==='lostAfter'&&events.length===2))throw Error('missing ACK');
       }});
       assert.equal(writes,['lost','drift'].includes(mode)?0:1);
-      assert.equal(result.status,mode==='drift'?'failed':['unknown','lost'].includes(mode)?'unknown':'succeeded',mode+': '+JSON.stringify(result));
+      assert.equal(result.status,mode==='drift'?'failed':['unknown','lost','lostAfter'].includes(mode)?'unknown':'succeeded',mode+': '+JSON.stringify(result));
+      if(mode==='lostAfter')assert.deepEqual(events,['started','succeeded']);
       if(result.status==='succeeded')assert.deepEqual(events,['started','succeeded']);
       else assert.equal(result.diagnostics.retryable,false);
       if(mode==='unknown')assert.equal(result.diagnostics.providerCode,'EASYPROXY_SBA_SYNC_UNKNOWN');

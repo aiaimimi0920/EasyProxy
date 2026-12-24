@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "easyproxy-cloud",
   "name": "EasyProxy 云套件",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "pipeline": {
     "lockDigest": "bbf11bc6a350b708f830e231a2f8c7e9338db1cd890db204c71d76c351014891",
     "toolchainDigest": "122addc4fb79c96ac2ecedc45ac8f43502736b315609dac4f61bd8155d0965f1",
