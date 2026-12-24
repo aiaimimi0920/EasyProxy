@@ -16,7 +16,7 @@ from fresh_domain_repair import begin_recovery as begin_fresh_domain_recovery
 from fresh_domain_resources import verify_configured as verify_fresh_configured
 from fresh_domain_resume import FreshDomainResume
 from ech import EchDeployment, metadata as worker_metadata, publish_ech
-from github_environment import REFRESH_SECRETS, configure_environment, reviewed_workflow
+from github_environment import REFRESH_SECRETS, configure_environment, isolated_pilot, reviewed_workflow
 from github_repair import begin_recovery, verify_initialized
 from generation_repair import begin_recovery as begin_generation_recovery
 from generation_outputs_repair import begin_recovery as begin_generation_outputs_recovery
@@ -65,7 +65,8 @@ def stage_checks(result: dict, expected: set[str]):
 def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, image: AuditImage, sealer: Sealer,
                  bodies: dict[str, bytes], output: Path, *, credentials: dict,
                  migration_settings: MiSubMigration | None = None,
-                 recovery_request: ApplicationRequest | None = None) -> dict:
+                 recovery_request: ApplicationRequest | None = None, prepared_edge: bytes | None = None,
+                 reuse_edge: bool = False, refresh_inputs=None, result_nonce=None) -> dict:
     """工具、批准根、镜像和本地候选由调用方先准备；本函数不跨进程交接 Permit。"""
     require(type(request) is ApplicationRequest and request.action in ("deploy", "update")
             and (request.action == "update") == (type(migration_settings) is MiSubMigration)
@@ -158,17 +159,17 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
                                            parent_release=resume.parent_release)
             else:
                 github = configure_environment(owner, permit, config, root, token=credentials["EASYPROXY_GITHUB_TOKEN"],
-                    secrets={name: credentials[name] for name in REFRESH_SECRETS}, sealer=sealer,
+                    secrets={} if isolated_pilot(config) else {name: credentials[name] for name in REFRESH_SECRETS}, sealer=sealer,
                     resume=None if type(resume) is PublicationBaseline else resume)
         stage_checks(github, {"github-environment-configured", "github-environment-verified", "github-workflow-verified"})
-        require(github.get("refreshEnabled") is True)
+        require(github.get("refreshEnabled") is (not isolated_pilot(config)))
         continuation = {"resume": resume} if type(resume) in (PagesResume, FreshDomainResume) else {}
         if type(resume) is PublicationBaseline:
             resume.assert_permit(owner, permit)
             continuation = {'publication_baseline': resume}
         with phase("EDGE"):
             edge = publish_ech(owner, permit, EchDeployment(root, tools.esbuild, output / "edge", config.worker_name,
-                config.inventory), api_token=credentials["EASYPROXY_CLOUDFLARE_API_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"], **continuation)
+                config.inventory, prepared_edge, reuse_edge), api_token=credentials["EASYPROXY_CLOUDFLARE_API_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"], **continuation)
         stage_checks(edge, {"ech-published", "ech-bindings-verified", "ech-version-verified"})
         require(edge.get("origin") == config.worker_origin and edge.get("sourceSha") == release["sourceSha"]
                 and edge.get("applicationVersion") == release["applicationVersion"])
@@ -180,19 +181,26 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
         require(pages.get("origin") == config.pages_origin and pages.get("sourceSha") == release["sourceSha"]
                 and pages.get("applicationVersion") == release["applicationVersion"])
         artifacts = ArtifactStore(store)
+        business = None
+        if refresh_inputs is not None and recovery_request is None:
+            from business_refresh import BusinessRefresh
+            business = BusinessRefresh(owner, artifacts, public, config, release, image, bodies, credentials, *refresh_inputs)
         with phase("CANDIDATE"):
             candidate = publish_candidate(owner, permit, artifacts, public, bodies)
         with phase("AUDIT"):
             audit = audit_candidate(owner, permit, candidate, public, root, output / "audit", image=image)
         with phase("PROMOTION"):
             previous = {"sync_baseline": resume} if type(resume) is PublicationBaseline and resume.recovery == 'sync111' else {}
-            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root, **previous)
+            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root, **previous,
+                                          **({"reconcile": True} if business else {}))
+            if business:
+                business.published(owner, permit, promotion)
         stage_checks(promotion, {"candidate-verified", "stable-verified"})
         with phase("SYNC"):
             synchronized = sync_misub(owner, permit, candidate, audit, public, root, config.inventory,
                 admin_password=credentials["EASYPROXY_MISUB_ADMIN_PASSWORD"],
                 manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"],
-                **({"recovery_snapshot": SYNC_SNAPSHOT} if previous else {}))
+                **({"recovery_snapshot": SYNC_SNAPSHOT} if previous else {}), **({"business": business} if business else {}))
         stage_checks(synchronized, {"misub-refreshed"})
         with phase("VERIFY"):
             verified = verify_public(config, release, root)
@@ -205,7 +213,20 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
         if request.action == "update":
             checks.update({"backup-created": True, "data-preserved": True})
         with phase("COMMIT"):
-            owner.commit_verified(permit, checks)
+            if business:
+                from confirmed_result import seal
+
+                def checkpoint(state_digest):
+                    def receipt(proof):
+                        return seal(request, result_nonce, proof, state_digest)
+                    business.save(permit, audit, receipt=receipt if result_nonce else None)
+                    if request.action == "update" and result_nonce:
+                        from terminal_confirmation import attest
+                        attest(owner, permit, request, credentials, state_digest)
+
+                owner.commit_verified(permit, checks, reconcile=True, before_commit=checkpoint)
+            else:
+                owner.commit_verified(permit, checks)
         return {"checks": checks}
     finally:
         if public is not None:

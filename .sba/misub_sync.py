@@ -1,4 +1,4 @@
-"""同一套件许可内单次保存审计节点和 ECH 入口；不重试、不调用 Cron、不自动恢复。"""
+"""同一套件许可内单次保存审计节点和 ECH 入口；仅允许只读核验，不重试、不调用 Cron。"""
 from __future__ import annotations
 
 import copy
@@ -13,6 +13,7 @@ import requests
 from aggregator_publish import Candidate, PublicArtifacts, validated_audit
 from cloudflare_http import decode_object, secure_session
 from coordination import Coordinator, Permit
+from deadline import ExecutionDeadline
 
 
 PROFILE = "aggregator-global"
@@ -24,6 +25,10 @@ MAX_BYTES = 16 * 1024 * 1024
 
 class MiSubError(RuntimeError):
     """Only safe error codes leave the adapter."""
+
+
+class LostResponse(MiSubError):
+    """Only transport ambiguity, not a redirect, conflict or server rejection."""
 
 
 def require(condition: bool, code: str) -> None:
@@ -73,8 +78,11 @@ class MiSubAPI:
                 value = decode_object(bytes(raw), require)
                 require(value.get("success") is not False, "REQUEST_UNKNOWN")
                 return value
+        except ExecutionDeadline:
+            raise
         except (requests.RequestException, OSError):
-            raise MiSubError("EASYPROXY_SBA_MISUB_REQUEST_UNKNOWN") from None
+            error = LostResponse if path == "/api/sba/managed-sync" else MiSubError
+            raise error("EASYPROXY_SBA_MISUB_REQUEST_UNKNOWN") from None
 
     def snapshot(self) -> dict:
         # The approved upstream export handler only reads business collections.
@@ -223,9 +231,36 @@ def _preserved(baseline: dict, expected: dict, actual: dict):
                 require(observed.get(row["id"]) == row, "DATA_DRIFT_UNKNOWN")
 
 
+def check_settings(api):
+    settings = api.request("GET", "/api/settings")
+    require(not (settings.get("BotToken") and settings.get("ChatID")), "NOTIFICATIONS_ENABLED")
+    sync = settings.get("aggregatorSync") or {}
+    require(type(sync) is dict and (not sync.get("enabled") or sync.get("runOnCron") is False), "CRON_WRITER_ENABLED")
+
+
+def check_manifest(api, baseline, desired, *, preview=False):
+    value = api.request("GET", "/api/manifest/" + PROFILE)
+    require(value.get("success") is True and type(value.get("profile")) is dict
+            and value["profile"].get("customId") == PROFILE and type(value.get("sources")) is list, "MANIFEST_UNKNOWN")
+    sources = value["sources"]
+    expected_ids = next(row for row in desired["profiles"] if row.get("customId") == PROFILE)["manualNodes"]
+    expected = {row["id"]: row for row in desired["subscriptions"] if row["id"] in expected_ids and row.get("enabled", True)}
+    if not preview:
+        expected = quota_filtered_expected(expected, baseline, value)
+    require(len(sources) == len(expected) and {row.get("id") for row in sources} == set(expected), "MANIFEST_UNKNOWN")
+    for row in sources:
+        target = expected[row["id"]]
+        require(row.get("kind") == target.get("kind") and row.get("input") == target.get("input"), "MANIFEST_UNKNOWN")
+        if target.get("kind") == "connector":
+            options = row.get("options") or {}
+            config = row.get("connector_config") or options.get("connector_config") or {}
+            require(config == target.get("connector_config", target.get("options", {}).get("connector_config")), "MANIFEST_UNKNOWN")
+    return sources
+
+
 def sync_misub(owner: Coordinator, permit: Permit, candidate: Candidate, audit, public: PublicArtifacts,
                 root: Path, inventory: list[dict], *, admin_password: str, manifest_token: str, ech_token: str,
-                recovery_snapshot: str | None = None) -> dict:
+                recovery_snapshot: str | None = None, business=None) -> dict:
     from coordination import inventory_digest
     require(permit.action in ("deploy", "update", "preview", "refresh") and inventory_digest(inventory) == owner.inventory_digest, "IDENTITY")
     uris, _ = validated_audit(owner, permit, candidate, audit, root, public)
@@ -244,12 +279,7 @@ def sync_misub(owner: Coordinator, permit: Permit, candidate: Candidate, audit, 
         if recovery_snapshot is not None:
             from coordination import _encode
             require(hashlib.sha256(_encode(baseline)).hexdigest() == recovery_snapshot, 'CONCURRENT_EDIT')
-        settings = api.request("GET", "/api/settings")
-        # Saving existing subscriptions can send Telegram notifications. This
-        # stage must remain bounded and side-effect isolated, including previews.
-        require(not (settings.get("BotToken") and settings.get("ChatID")), "NOTIFICATIONS_ENABLED")
-        sync = settings.get("aggregatorSync") or {}
-        require(type(sync) is dict and (not sync.get("enabled") or sync.get("runOnCron") is False), "CRON_WRITER_ENABLED")
+        check_settings(api)
         desired = desired_state(root, baseline, uris, ech_origin, ech_token, "sba-" + permit.operation_id)
         require(api.snapshot() == baseline, "CONCURRENT_EDIT")
         owner.assert_owned(permit)
@@ -261,25 +291,27 @@ def sync_misub(owner: Coordinator, permit: Permit, candidate: Candidate, audit, 
             profile_diff["updated"] = [next(row for row in desired["profiles"] if row.get("customId") == PROFILE)]
         changes.update(operationId=permit.operation_id, sourceSha=owner.assert_owned(permit)["writer"]["candidate"]["sourceSha"],
                        before={key: baseline[key] for key in ("subscriptions", "profiles")})
-        saved = api.request("POST", "/api/sba/managed-sync", changes)
-        require(saved.get("success") is True, "SAVE_UNKNOWN")
-        _preserved(baseline, desired, api.snapshot())
-        value = api.request("GET", "/api/manifest/" + PROFILE)
-        require(value.get("success") is True and type(value.get("profile")) is dict
-                and value["profile"].get("customId") == PROFILE and type(value.get("sources")) is list, "MANIFEST_UNKNOWN")
-        sources = value["sources"]
-        expected_ids = next(row for row in desired["profiles"] if row.get("customId") == PROFILE)["manualNodes"]
-        expected = {row["id"]: row for row in desired["subscriptions"] if row["id"] in expected_ids and row.get("enabled", True)}
-        if permit.action != "preview":
-            expected = quota_filtered_expected(expected, baseline, value)
-        require(len(sources) == len(expected) and {row.get("id") for row in sources} == set(expected), "MANIFEST_UNKNOWN")
-        for row in sources:
-            target = expected[row["id"]]
-            require(row.get("kind") == target.get("kind") and row.get("input") == target.get("input"), "MANIFEST_UNKNOWN")
-            if target.get("kind") == "connector":
-                options = row.get("options") or {}
-                config = row.get("connector_config") or options.get("connector_config") or {}
-                require(config == target.get("connector_config", target.get("options", {}).get("connector_config")), "MANIFEST_UNKNOWN")
+        lost = False
+        try:
+            saved = api.request("POST", "/api/sba/managed-sync", changes)
+            require(saved.get("success") is True, "SAVE_UNKNOWN")
+        except LostResponse:
+            if business is None or any(row.get("last_probe_at") == "sba-" + permit.operation_id
+                                       for row in baseline["subscriptions"]):
+                raise
+            owner.assert_owned(permit)
+            lost = True
+        actual = api.snapshot()
+        _preserved(baseline, desired, actual)
+        sources = check_manifest(api, baseline, desired, preview=permit.action == "preview")
+        if business is not None:
+            business.observe(actual, sources)
+        if lost:
+            require(api.snapshot() == actual and any(row.get("last_probe_at") == "sba-" + permit.operation_id
+                                                      for row in actual["subscriptions"] if _managed(row)), "SAVE_UNKNOWN")
+            business.confirm_publication(owner, permit)
+            from refresh_metrics import recorded
+            recorded("misub-reconciled")
         owner.assert_owned(permit)
         return {"checks": {"misub-refreshed": True}, "profileId": PROFILE, "runtimeNodes": len(uris),
                 "connectorNodes": sum(row.get("kind") == "connector" for row in sources)}

@@ -1,7 +1,6 @@
 """使用真实 boto3/SigV4/HTTP 序列化；只把测试传输送往本机合成 S3。"""
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib.util
 import json
 from pathlib import Path
 import socket
@@ -11,12 +10,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
-spec = importlib.util.spec_from_file_location("coordination", Path(__file__).parents[1] / "coordination.py")
-if spec.name not in sys.modules:
-    coordination = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = coordination
-    spec.loader.exec_module(coordination)
-coordination = sys.modules[spec.name]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import coordination
 
 ACCOUNT = "c" * 32
 BUCKET = "easyproxy-testing"
@@ -62,7 +57,8 @@ def wire():
                     if body is None:
                         self.error(404, "NoSuchKey")
                     else:
-                        self.send(200, body + (b"corruption" if record["mode"] == "backup-corrupt" else b""))
+                        headers = {} if record["mode"] == "missing-etag" else {"ETag": '"' + hashlib.md5(body).hexdigest() + '"'}
+                        self.send(200, body + (b"corruption" if record["mode"] == "backup-corrupt" else b""), **headers)
                 elif "list-type=2" in self.path:
                     count = 0 if record["body"] is None else 1
                     contents = "" if not count else "<Contents><Key>_sba/control-v1.json</Key></Contents>"
@@ -260,6 +256,26 @@ def test_stale_etag_cannot_unlock_current_writer_over_real_http(wire):
         store.compare_and_set(b'{"fixture":3}', old_etag)
     assert record["etag"] == current_etag
     assert record["body"] == b'{"fixture":2}'
+
+
+def test_private_business_evidence_requires_exact_key_and_etag(wire):
+    create, record = wire
+    store, op = create(), "e" * 32
+    for name in ("business-result", "aggregator-audit-result"):
+        assert store.read_stage(op, name) is None
+        store.create_stage(op, name, b'{"schemaVersion":1}')
+        assert store.read_stage(op, name) == b'{"schemaVersion":1}'
+    count = len(record["requests"])
+    for run, stage in ((op, "../control-v1"), (op, "other"), (op + "..", "business-result")):
+        with pytest.raises(coordination.CoordinationError, match="STAGE"):
+            store.read_stage(run, stage)
+    assert len(record["requests"]) == count
+    record["mode"] = "missing-etag"
+    with pytest.raises(coordination.CoordinationError, match="STAGE"):
+        store.read_stage(op, "business-result")
+    record["mode"] = "missing-bucket"
+    with pytest.raises(coordination.StoreUnknown):
+        store.read_stage(op, "business-result")
 
 
 def test_stage_is_persistent_create_only_and_does_not_change_writer(wire):

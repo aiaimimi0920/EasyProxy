@@ -14,13 +14,19 @@ from sources import inspect_checkout
 from suite_config import SuiteConfig, WORKFLOW
 
 
+def isolated_pilot(config: SuiteConfig) -> bool:
+    return config.repository == 'aiaimimi0920/easyproxy' and config.environment == 'sba-pilot-1224'
+
+
 def encode(value: dict) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
 def variables(owner: Coordinator, config: SuiteConfig, repository_id: int, environment_id: int) -> dict[str, str]:
+    # The extra field also rejects this marker in older exact-schema refresh consumers.
     return {OWNER_VARIABLE: encode({"schemaVersion": 1, "repositoryId": repository_id,
-                "environmentId": environment_id, "identity": owner.identity, "inventoryDigest": owner.inventory_digest}),
+                "environmentId": environment_id, "identity": owner.identity, "inventoryDigest": owner.inventory_digest,
+                **({"refreshEnabled": False} if isolated_pilot(config) else {})}),
             CONFIG_VARIABLE: encode(config.configuration())}
 
 
@@ -53,7 +59,8 @@ def configure_environment(owner: Coordinator, permit: Permit, config: SuiteConfi
     require(permit.action in ("deploy", "update", "preview") and type(config) is SuiteConfig
             and owner.identity == config.identity(state["identity"]["purpose"])
             and owner.inventory_digest == config.inventory_digest, "IDENTITY")
-    production = state["identity"]["purpose"] == "production"
+    pilot = isolated_pilot(config)
+    production = state["identity"]["purpose"] == "production" and not pilot
     if resume is not None:
         require(type(resume) is GitHubResume and production, "IDENTITY")
         resume.assert_permit(owner, permit)
@@ -71,6 +78,9 @@ def configure_environment(owner: Coordinator, permit: Permit, config: SuiteConfi
                 and api.workflow_at(repository["defaultBranch"]) == workflow, "WORKFLOW")
         api.active_workflow()
         existing = api.environment_info()
+        if pilot:
+            baseline = api.repository_variable(REGISTRY_VARIABLE)
+            require(config.environment not in parse_registry(baseline, config.repository)["environments"], "REGISTRY_DRIFT")
         registry_raw = api.repository_variable(REGISTRY_VARIABLE) if production else None
         registry = parse_registry(registry_raw, config.repository) if production else None
         if resume is not None:
@@ -126,6 +136,8 @@ def configure_environment(owner: Coordinator, permit: Permit, config: SuiteConfi
             require(api.repository_variable(REGISTRY_VARIABLE) == target_registry, "READBACK_UNKNOWN")
         owner.assert_owned(permit)
         final = api.environment_info()
+        if pilot:
+            require(api.repository_variable(REGISTRY_VARIABLE) == baseline, "REGISTRY_DRIFT")
         require(final is not None and final["id"] == existing["id"] and api.variables() == expected
                 and api.secret_names() == expected_names and api.repository_info() == repository, "READBACK_UNKNOWN")
         verify_policy(final, api.policies(), repository["defaultBranch"])

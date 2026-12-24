@@ -256,6 +256,26 @@ def test_preview_environment_has_no_refresh_credentials_or_cloud_write_token(wir
     assert wire["registry"] is None
 
 
+def test_isolated_pilot_never_schedules_or_exports_secrets(wire, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    assert deployment.isolated_pilot(SimpleNamespace(repository='aiaimimi0920/easyproxy', environment='sba-pilot-1224'))
+    assert not deployment.isolated_pilot(SimpleNamespace(repository='aiaimimi0920/easyproxy', environment='easyproxy-main'))
+    monkeypatch.setattr(deployment, 'isolated_pilot', lambda config: True)
+    config, owner, permit, _, _ = setup()
+    wire['registry'] = json.dumps(dict(schemaVersion=1, repository=config.repository, environments=['existing']))
+    assert not configure((config, owner, permit, {}, None), tmp_path)['refreshEnabled']
+    assert json.loads(wire['variables'][deployment.OWNER_VARIABLE])['refreshEnabled'] is False
+    owner.commit_verified(permit, CHECKS['deploy'])
+    update = owner.begin('update', NEW, previous=OLD)
+    assert not configure((config, owner, update, {}, None), tmp_path)['refreshEnabled']
+    assert len(wire['writes']) == 4 and not wire['secrets']
+    assert json.loads(wire['registry'])['environments'] == ['existing']
+    wire['registry'] = json.dumps(dict(schemaVersion=1, repository=config.repository, environments=['testing']))
+    with pytest.raises(GitHubError, match='REGISTRY_DRIFT'):
+        configure((config, owner, update, {}, None), tmp_path)
+    assert len(wire['writes']) == 4
+
+
 def test_existing_foreign_environment_is_never_imported_or_overwritten(wire, tmp_path):
     wire["environment"] = {"id": 21, "name": "testing",
         "url": "https://api.github.com/repos/fixture/easyproxy/environments/testing"}

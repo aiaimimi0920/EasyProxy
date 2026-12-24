@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Protocol
 from urllib.parse import urlsplit
+from deadline import ExecutionDeadline
 import uuid
 
 
@@ -50,6 +51,7 @@ class Store(Protocol):
     def is_empty(self) -> bool: ...
     def compare_and_set(self, body: bytes, etag: str | None) -> str: ...
     def create_stage(self, operation_id: str, stage: str, body: bytes) -> str: ...
+    def read_stage(self, operation_id: str, stage: str) -> bytes | None: ...
 
 
 def _require(condition: bool, category: str) -> None:
@@ -232,7 +234,7 @@ class Coordinator:
                  and writer["operationId"] == permit.operation_id and writer["action"] == permit.action, "OWNERSHIP")
         return value
 
-    def commit_verified(self, permit: Permit, checks: dict[str, bool]) -> None:
+    def commit_verified(self, permit: Permit, checks: dict[str, bool], *, reconcile=False, before_commit=None) -> None:
         """调用方完成真实业务检查后提交；异常/取消路径绝不在 finally 中调用。"""
         _require(type(permit) is Permit and type(checks) is dict and
                  set(checks) == REQUIRED_CHECKS.get(permit.action) and all(value is True for value in checks.values()), "CHECKS")
@@ -242,7 +244,20 @@ class Coordinator:
         value["retired"] = permit.action == "destroy-preview"
         value["writer"] = None
         value["revision"] = uuid.uuid4().hex  # 每次空闲状态仍具有不同 ETag，避免 ABA。
-        self._write(value, permit.etag)
+        if before_commit is not None:
+            before_commit(hashlib.sha256(_encode(value)).hexdigest())
+            self.assert_owned(permit)
+        try:
+            self._write(value, permit.etag)
+        except CoordinationError as exc:
+            if not reconcile or exc.args != ("EASYPROXY_SBA_COORDINATION_UNKNOWN",):
+                raise
+            # 必须是本次随机 revision 的完整终态，不能仅因看见空闲或相同版本而成功。
+            observed = self._read()
+            if not observed or observed[1] == permit.etag or _encode(observed[0]) != _encode(value):
+                raise
+            from refresh_metrics import recorded
+            recorded("commit-reconciled")
 
     def abort_unpublished_refresh(self, permit: Permit) -> None:
         """仅当前持有者可终止未尝试晋级的刷新；不是成功提交或跨任务清锁。"""
@@ -302,11 +317,24 @@ class S3Store:
             raise StoreUnknown()
 
     def read(self) -> tuple[bytes, str] | None:
+        return self._get(STATE_KEY)
+
+    def read_stage(self, operation_id: str, stage: str) -> bytes | None:
+        _require(_matches(NONCE, operation_id) and stage in ("business-result", "aggregator-audit-result",
+                 "deployment-result", "confirmation-owner", "confirmation-closed"), "STAGE")
+        result = self._get(f"_sba/operations/{operation_id}/{stage}.json")
+        if result is None:
+            return None
+        raw, etag = result
+        _require(type(raw) is bytes and 0 < len(raw) <= MAX_STATE_BYTES and _matches(ETAG, etag), "STAGE")
+        return raw
+
+    def _get(self, key: str) -> tuple[bytes, str] | None:
         # 所有权检查是无副作用的 GET；仅已确认的临时 HTTP 失败可再读一次。
         # 不重试 PUT/CAS、权限/归属拒绝、损坏正文或无法分类的错误。
         for attempt in range(2):
             try:
-                response = self.client.get_object(Bucket=self.bucket, Key=STATE_KEY)
+                response = self.client.get_object(Bucket=self.bucket, Key=key)
                 stream = response["Body"]
                 try:
                     body = stream.read(MAX_STATE_BYTES + 1)
@@ -358,6 +386,8 @@ class S3Store:
                 response = self.client.put_object(Bucket=self.bucket, Key=key, Body=body,
                                                   ContentType=content_type, CacheControl=cache_control, **condition)
                 return response.get("ETag")
+            except ExecutionDeadline:
+                raise
             except Exception as exc:
                 if _status(exc) == 412 and _code(exc) == "PreconditionFailed":
                     raise StoreConflict() from None

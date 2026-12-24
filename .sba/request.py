@@ -29,7 +29,7 @@ from suite_config import ConfigurationError, SuiteConfig, parse_configuration
 
 
 APPLICATION_ID = "easyproxy-cloud"
-ACTIONS = {"deploy", "update", "verify", "preview", "destroy-preview", "repair"}
+ACTIONS = {"deploy", "update", "verify", "preview", "destroy-preview", "repair", "recover"}
 FIELDS = {"schemaVersion", "taskId", "action", "repository", "sourceSha", "applicationId", "applicationVersion",
           "environment", "configuration", "previous"}
 SECRETS = {"EASYPROXY_CLOUDFLARE_API_TOKEN", "EASYPROXY_GITHUB_TOKEN", "EASYPROXY_R2_ACCESS_KEY_ID",
@@ -224,6 +224,26 @@ class ApplicationRequest:
         return values
 
 
+def confirmation_context(value, config):
+    c = value["context"]
+    digests = {"requestDigest", "resultDigest", "journalDigest", "inventoryDigest", "evidenceDigest", "lockDigest"}
+    exact(c, digests | {"mode", "instanceId", "parentTaskId", "parentRunId", "stage", "completed", "versions"})
+    for identifier in (value["taskId"], c["parentTaskId"], c["instanceId"]):
+        task(identifier)
+    require(len({value["taskId"], c["parentTaskId"], c["instanceId"]}) == 3 and c["mode"] == "recover"
+            and type(c["parentRunId"]) is int and 0 < c["parentRunId"] < 2**53
+            and all(matches(r"[a-f0-9]{64}", c[k]) for k in digests))
+    steps = ("rebind-and-refresh", "publish-edge-code")
+    require((c["completed"] == [] and c["stage"] in steps) or
+            (c["completed"] in [[s] for s in steps] and c["stage"] in ("finalize-recovery", "sdk-verify")))
+    rows = c["versions"]
+    require(type(rows) is list and len(rows) == len(config.platform_inventory))
+    for row in rows:
+        exact(row, {"key", "versionDigest"})
+        require(matches(r"[a-f0-9]{64}", row["versionDigest"]))
+    require({row["key"] for row in rows} == {row["key"] for row in config.platform_inventory})
+
+
 def parse_request(raw: bytes, *, application_version: str) -> ApplicationRequest:
     require(type(raw) is bytes and 0 < len(raw) <= 49152 and matches(VERSION, application_version))
     try:
@@ -231,7 +251,7 @@ def parse_request(raw: bytes, *, application_version: str) -> ApplicationRequest
                            parse_constant=lambda _: require(False))
         require(type(value) is dict and type(value.get("action")) is str and value["action"] in ACTIONS)
         preview = value["action"] in ("preview", "destroy-preview")
-        exact(value, FIELDS | ({"context"} if preview or value["action"] == "repair" else set()))
+        exact(value, FIELDS | ({"context"} if preview or value["action"] in ("repair", "recover") else set()))
         require(type(value["schemaVersion"]) is int and value["schemaVersion"] == 3
                 and matches(r"[a-z][a-z0-9-]{1,62}", value["taskId"])
                 and value["applicationId"] == APPLICATION_ID and value["applicationVersion"] == application_version
@@ -252,6 +272,8 @@ def parse_request(raw: bytes, *, application_version: str) -> ApplicationRequest
             preview_context(value, config)
         if value["action"] == "repair":
             repair_context(value, config)
+        if value["action"] == "recover":
+            confirmation_context(value, config)
         return ApplicationRequest(value["taskId"], value["action"], value["sourceSha"], application_version, config,
                                   value["previous"], value.get("context"))
     except (ValueError, TypeError, UnicodeError, RecursionError, KeyError, ConfigurationError):

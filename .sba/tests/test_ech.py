@@ -202,6 +202,27 @@ def publish(owner, permit, settings):
     return ech.publish_ech(owner, permit, settings, api_token="fixture-api-token", ech_token=ECH_TOKEN)
 
 
+@pytest.mark.parametrize('mode', ['full', 'reuse', 'drift', 'wrong-readback'])
+def test_prepared_edge_validated_inside_writer_before_reuse_and_after_upload(tmp_path, api_wire, monkeypatch, mode):
+    release = {'sourceSha': 'b' * 40, 'applicationVersion': '1.1.3'}
+    owner, permit, store, old = held(release, 'update')
+    data = b'export default {};\r\n'
+    settings = ech.EchDeployment(tmp_path, tmp_path / 'esbuild', tmp_path / 'build', WORKER, INVENTORY,
+                                 data, mode in ('reuse', 'drift'))
+    monkeypatch.setattr(ech, 'inspect_checkout', lambda *_: [])
+    monkeypatch.setattr(ech, 'build_bundle', lambda *_: pytest.fail('unexpected rebuild'))
+    api_wire['settings'] = ech.metadata(owner, old, ECH_TOKEN)
+    api_wire['downloadBundle'] = data if mode in ('full', 'reuse') else b'drift'
+    if mode in ('drift', 'wrong-readback'):
+        with pytest.raises(RuntimeError):
+            publish(owner, permit, settings)
+        assert len(api_wire['writes']) == (0 if mode == 'drift' else 1)
+    else:
+        assert publish(owner, permit, settings)['checks']['ech-published'] is True
+        assert api_wire['bundle'] == data and len(api_wire['writes']) == 2
+    assert json.loads(store.body)['writer'] is not None
+
+
 @pytest.mark.parametrize('mode', ['ordinary', 'retained', 'binding-drift', 'wrong-permit'])
 def test_partial_publication_baseline_never_weakens_ordinary_update_or_binding_checks(tmp_path, api_wire, monkeypatch, mode):
     from publication_baseline import PublicationBaseline

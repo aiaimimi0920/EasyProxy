@@ -38,10 +38,34 @@ manifest 仍旧，必须报告 UNKNOWN 并保留 writer，后续不得重放或�
 `CLEANUP` 表示不能确认终止或清理。旧版或无法安全分类的错误仍为 `EASYPROXY_SBA_AUDIT_UNKNOWN`。
 错误码不是当前 writer 的状态，也不授权重试；仍须核对协调记录。不会公开审计日志、订阅 URL 或响应正文。
 
+## 业务阶段与差异刷新
+
+1.2.0 的正常部署和升级在成功检查中报告 `durationMs`；周期任务从独立的 `refresh.metrics` 读取
+白名单数字，输出 `EASYPROXY_SBA_METRICS`。没有执行的阶段不报零毫秒；失败仅转发可确认的计时。
+
+| 检查 | 计时范围 |
+| --- | --- |
+| `refresh-collect` | 注册源读取、下载和上游 `process.py`（含上游内部渲染） |
+| `refresh-nodes` | 审计子进程中节点发现与直连可用性检测的累计时间 |
+| `refresh-audit` | 整体消费审计扣除上述节点检测，含容器、兼容探针和清理 |
+| `refresh-subscriptions` | 本仓输出读取、来源归属、格式转换和校验 |
+| `refresh-r2` | candidate 与 promotion，含快照、稳定清单和读回 |
+| `refresh-misub` | 受管同步及其实况验收 |
+
+各阶段不等于端到端时间；工具准备、镜像构建、独验、提交等另计。`refresh-live-check` 是复用判定耗时。
+只在同版本 `refresh` 尝试复用：照常采集、转换和构建，核批准版本、资源、配置、注册源、七项凭据、
+运行时二进制/基础镜像/平台和全部五份候选内容。私有 `business-result` 仅留带密钥摘要等证据，
+从生成开始计 900 秒，命中不续期。正常六小时调度仍重新检测，短时重复刷新才有可能命中。
+
+还须重读审计证据、七份 R2 stable 与 immutable、清单 ETag/摘要、公开版本与缓存隔离、MiSub 双快照、
+settings、有效清单与配额，并确认首尾空闲 revision 和 ETag 不变。命中才报 `refresh-reused=1`，
+不领 writer、不写候选、不重复审计或保存。旧版无证明、输入变化、过期则走完整流程；归属冲突、
+不可信证据、读取错误和无法确认的现场状态不当成命中。
+
 ## MiSub 受限管理同步
 
 `misub_sync.py` 复用同一候选和真实审计校验，读取无迁移/Cron 副作用的 backup export 与
-settings，在双快照及 Permit 所有权检查后只发一次受限保存。响应不明不重试，保留 writer。
+settings，在双快照及 Permit 所有权检查后只发一次受限保存。响应不明不重试，不能独立确认则保留 writer。
 profile 无变化时仍显式绑定已有 aggregator-global，第二次 refresh 不会因空 diff 误拒绝。
 
 新增 Pages app-owned `/api/sba/managed-sync`，复用原登录 Cookie、同 Origin 和准确
@@ -52,5 +76,17 @@ aggregator-global profile。沿用原 D1 行格式和缓存失效逻辑，避免
 保留未管理节点、未改 profile、自定义字段、可见性、到期值及非管理 connector。Python 的
 settings 证据是 sanitized export，不宣称读取了原始 settings 全表；实际 workerd 测试另行
 对比原表和完整用户行。受管与访客同步都在单个 D1 `batch` 中复核两张表的行数、ID 和原始数据，
-分组写入节点及 profile；任一语句失败整批回滚。HTTP 回执未知仍按 UNKNOWN 停止，不能据此推断
-已经回滚，也不自动重发或解锁。历史非数字管理 ID 不取得本次删除权限。
+分组写入节点及 profile；任一语句失败整批回滚。不能从 HTTP 失败推断已经回滚，也不自动重发或解锁。
+历史非数字管理 ID 不取得本次删除权限。
+
+## 仅核验、不重放的写后边界
+
+- 仅正常部署、升级和受管刷新显式启用。最终 stable 清单回执丢失时，必须仍持同一 Permit/ETag，
+  新清单与本次编码逐字节一致、ETag 不等于旧值、整套发布和公开清单回读通过，才进入同步。
+- MiSub 仅在传输中断时复核，要求本 operation 的新 `last_probe_at`、完整保留校验、有效清单、
+  一致的两次写后快照和原 R2 发布。拒绝、重定向、部分写和漂移不视为成功。最终 CAS 丢回执则
+  只接受本次预定的随机 revision 和完整终态。分别标记 `refresh-{r2,misub,commit}-reconciled`。
+- SDK 子进程异常退出且未产生结果时，原 bootstrap 在剩余预算内至多启动一次 `confirmed_result.py`。
+  它没有业务写入分支：仅凭本次临时随机密钥、任务/动作/版本、预定空闲状态摘要、已验证的私有证明，
+  再独立复核 R2、公开服务和 MiSub，全部一致才补 `refresh-result-reconciled`。不能取代迁移、接管
+  writer、覆盖已有 UNKNOWN、跨任务恢复或在超时后重启。任何证据不足仍为 UNKNOWN。

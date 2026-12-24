@@ -14,6 +14,7 @@ from aggregator_publish import ARTIFACTS, RAW, _validate
 from aggregator_runtime import prepare_runtime, verify_runtime
 from artifact_store import ArtifactError, MAX_BYTES, require
 from diagnostics import phase
+from refresh_metrics import timed
 from sealed_box import secret_value
 from sources import inspect_checkout, inspect_gitlink_checkout
 
@@ -183,7 +184,8 @@ def build_aggregator(root: Path, repository: str, source_sha: str, output: Path,
             previous_clash_stamp = (seeded.st_mtime_ns, seeded.st_ctime_ns, seeded.st_size)
         config = local_config(json.loads(materialized.read_text(encoding="utf-8")), artifacts)
         from subscription_sources import configure_registered
-        registered = configure_registered(config, registered_subscriptions or [], output)
+        with timed("GENERATION_COLLECT"):
+            registered = configure_registered(config, registered_subscriptions or [], output)
         config_path, empty_env = output / "runtime.private.json", output / "empty.env"
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         empty_env.write_text("", encoding="utf-8")

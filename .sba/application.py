@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+import time
 
 from aggregator_build import SEED_SECRETS, build_aggregator
 from audit_image import build_image, build_runtime
@@ -52,6 +53,14 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         return {"checks": verified["checks"]}
     with phase("CREDENTIALS"):
         values = request.credentials(environment)
+    if request.action == "recover":
+        from terminal_confirmation import confirm_update
+        with phase("VERIFY"):
+            return {"checks": confirm_update(request, values, root)}
+    edge_inputs = {}
+    if request.action in ("deploy", "update") and "EP_PREPARED_SHA256" in environment:
+        from prepared_edge import read_prepared
+        edge_inputs = read_prepared(environment, request.action)
     if request.action == "destroy-preview":
         with phase("DESTROY_PREVIEW"):
             return destroy_preview(request, root, output, credentials=values)
@@ -105,6 +114,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         image = build_image(runtime, output / "image")
     with phase("SEALER"):
         sealer = build_sealer(root, request.config.repository, request.source_sha, tools, output / "sealer")
+    started = int(time.time())
     with phase("GENERATION"):
         bodies = build_aggregator(root, request.config.repository, request.source_sha, output / "generation",
                                   seed_secrets={key: values[key] for key in SEED_SECRETS}, previous_inputs=previous_inputs,
@@ -147,7 +157,9 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         recovery = {"recovery_request": request}
     with phase("PUBLISH"):
         result = deploy_suite(deployment, root, tools, image, sealer, bodies, output / "publish",
-                              credentials=values, migration_settings=migration, **recovery)
+                              credentials=values, migration_settings=migration, **recovery, **edge_inputs,
+                              **({"refresh_inputs": (registered, started), "result_nonce": environment.get("EP_RESULT_NONCE")}
+                                 if request.action in ("deploy", "update") else {}))
     if request.action == "repair":
         expected = {"suite-published": True, "service-ready": True}
         if migration_recovery or update_inputs:

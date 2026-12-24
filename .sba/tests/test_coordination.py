@@ -1,6 +1,5 @@
 """同一 bucket 的发布/升级必须经过同一不可过期的 CAS 栅栏。"""
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -9,12 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-spec = importlib.util.spec_from_file_location("coordination", Path(__file__).parents[1] / "coordination.py")
-if spec.name not in sys.modules:
-    coordination = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = coordination
-    spec.loader.exec_module(coordination)
-coordination = sys.modules[spec.name]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import coordination
 
 OLD = {"sourceSha": "a" * 40, "applicationVersion": "1.0.0"}
 NEW = {"sourceSha": "b" * 40, "applicationVersion": "1.1.0"}
@@ -65,6 +60,9 @@ class MemoryStore:
             if self.fail_after_commit:
                 raise coordination.StoreUnknown()
             return self.etag
+
+    def read_stage(self, operation_id, stage):
+        return self.stages.get((operation_id, stage))
 
     def create_stage(self, operation_id, stage, body):
         with self.mutex:

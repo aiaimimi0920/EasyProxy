@@ -75,6 +75,8 @@ def run_schedule(*, environment):
                                      "--deadline", str(deadline)], env=env, cwd=output,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=remaining(deadline) + 120, check=False)
+        from refresh_metrics import relay_file
+        relay_file(output / "run")
         check_child(result, output / "refresh.private.log", "PUBLISH")
 
 

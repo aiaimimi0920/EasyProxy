@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from pathlib import Path
 
 from aggregator_build import SEED_SECRETS, build_aggregator
@@ -12,6 +13,7 @@ from diagnostics import StageError, phase, safe_error_code, valid_reason
 from generation_sources import load_previous_inputs
 from subscription_sources import load_registered_subscriptions
 from refresh import refresh_suite
+from refresh_metrics import collecting, write_metrics
 from refresh_context import context, credentials, manifest_release, object_json, require
 from sources import inspect_checkout
 from toolchain import prepare_linux_tools
@@ -37,6 +39,7 @@ def execute(selection: Path, output: Path, *, environment):
         previous_inputs = load_previous_inputs(config, release, values)
     with phase("GENERATION_REGISTRY"):
         registered = load_registered_subscriptions(config, values)
+    started = int(time.time())
     with phase("GENERATION"):
         bodies = build_aggregator(root, config.repository, release["sourceSha"], output / "generation",
                                   seed_secrets={key: values[key] for key in SEED_SECRETS}, previous_inputs=previous_inputs,
@@ -48,7 +51,8 @@ def execute(selection: Path, output: Path, *, environment):
         runtime = build_runtime(root, config.repository, release["sourceSha"], tools, output / "runtime")
     with phase("IMAGE"):
         image = build_image(runtime, output / "image")
-    return refresh_suite(config, release, root, image, bodies, output / "publish", credentials=values)
+    return refresh_suite(config, release, root, image, bodies, output / "publish", credentials=values,
+                         refresh_inputs=(registered, started))
 
 
 def main():
@@ -58,7 +62,7 @@ def main():
     parser.add_argument("--deadline", type=float, required=True)
     args = parser.parse_args()
     try:
-        with action_deadline(args.deadline):
+        with collecting() as metrics, action_deadline(args.deadline):
             execute(args.selection, args.output, environment=os.environ)
     except Exception as error:
         # The scheduled subprocess only has a text channel. Keep the structured
@@ -67,6 +71,9 @@ def main():
                 and error.provider_code is not None and valid_reason(error.stage, error.provider_code)):
             error = StageError(error.stage, error.provider_code)
         raise SystemExit(safe_error_code(error)) from None
+    finally:
+        if metrics:
+            write_metrics(args.output, metrics)
     print("EASYPROXY_SBA_REFRESH_VERIFIED")
 
 

@@ -37,6 +37,8 @@ class EchDeployment:
     workdir: Path
     worker_name: str
     inventory: list[dict]
+    prepared: bytes | None = None
+    reuse_live: bool = False
 
 
 def _tags(owner: Coordinator, release: dict) -> list[str]:
@@ -168,7 +170,9 @@ def publish_ech(owner: Coordinator, permit: Permit, settings: EchDeployment, *, 
     api = WorkerAPI(owner.identity["accountId"], api_token)
     try:
         inspect_checkout(settings.root, owner.identity["repository"], release["sourceSha"])
-        bundle = build_bundle(settings.root, settings.esbuild, settings.workdir)
+        bundle = settings.prepared if settings.prepared is not None else build_bundle(settings.root, settings.esbuild, settings.workdir)
+        require(type(bundle) is bytes and 0 < len(bundle) <= 3 * 1024 * 1024, "BUNDLE")
+        require(not settings.reuse_live or settings.prepared is not None and permit.action == "update", "OWNERSHIP")
         inspect_checkout(settings.root, owner.identity["repository"], release["sourceSha"])
         subdomain = api.account_subdomain()  # Never create/change the account-wide subdomain.
         existing = [row for row in api.list_workers() if row["id"] == settings.worker_name]
@@ -188,12 +192,16 @@ def publish_ech(owner: Coordinator, permit: Permit, settings: EchDeployment, *, 
             require(len(existing) == 1, "OWNERSHIP")
             parent_release = state['active'] if publication_baseline is None else publication_baseline.release
             _verify_settings(api.settings(settings.worker_name), metadata(owner, parent_release, ech_token))
+            if settings.reuse_live:
+                require(worker_bundle_digest(api, settings.worker_name) == hashlib.sha256(bundle).hexdigest(), "OWNERSHIP")
         else:
             require(not existing, "UNOWNED_RESOURCE")  # No implicit import or overwrite on first deployment.
         owner.claim_stage(permit, "ech-publication")
         api.upload(settings.worker_name, expected, bundle)
         owner.assert_owned(permit)
         _verify_settings(api.settings(settings.worker_name), expected)
+        if settings.prepared is not None:
+            require(worker_bundle_digest(api, settings.worker_name) == hashlib.sha256(bundle).hexdigest(), "BUNDLE")
         if resume is None:
             api.enable_subdomain(settings.worker_name)
         owner.assert_owned(permit)

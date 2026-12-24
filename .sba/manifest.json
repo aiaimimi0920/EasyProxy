@@ -2,7 +2,18 @@
   "schemaVersion": 3,
   "id": "easyproxy-cloud",
   "name": "EasyProxy 云套件",
-  "version": "1.1.2",
+  "version": "1.2.1",
+  "pipeline": {
+    "lockDigest": "bbf11bc6a350b708f830e231a2f8c7e9338db1cd890db204c71d76c351014891",
+    "toolchainDigest": "122addc4fb79c96ac2ecedc45ac8f43502736b315609dac4f61bd8155d0965f1",
+    "argumentsDigest": "19a8a7e921b79b3f5929c6fbc9823bab081b16607193d788fe31781789fdb1c4",
+    "architecture": "linux-x64",
+    "modules": [{
+      "id": "edge-code", "kind": "runtime", "version": "1",
+      "compatibility": "a558267e76fb10288e5e5235385246363e5a1c97f616dd8e1c967f0df31ae0f1",
+      "dependsOn": []
+    }]
+  },
   "entrypoint": "springbok.mjs",
   "runtime": {
     "runner": "ubuntu-24.04",
@@ -17,6 +28,9 @@
     "update": {
       "timeoutSeconds": 3600
     },
+    "recover": {
+      "timeoutSeconds": 3600
+    },
     "verify": {
       "timeoutSeconds": 3600
     },
@@ -24,9 +38,6 @@
       "timeoutSeconds": 3600
     },
     "destroy-preview": {
-      "timeoutSeconds": 3600
-    },
-    "repair": {
       "timeoutSeconds": 3600
     }
   },
@@ -42,26 +53,5 @@
     "EASYPROXY_BACKUP_PASSPHRASE",
     "EASYPROXY_AGGREGATOR_SHARED_TOKEN",
     "EASYPROXY_AGGREGATOR_ISSUE91_SUB_URL_B64"
-  ],
-  "repairs": [
-    {
-      "id": "replace-partial-managed-sync",
-      "name": "核实部分同步现场后移交至新版本并重新审计",
-      "fromErrorCodes": ["EASYPROXY_SBA_SYNC_UNKNOWN"],
-      "fromActions": ["repair"],
-      "secretNames": [
-        "EASYPROXY_CLOUDFLARE_API_TOKEN",
-        "EASYPROXY_GITHUB_TOKEN",
-        "EASYPROXY_R2_ACCESS_KEY_ID",
-        "EASYPROXY_R2_SECRET_ACCESS_KEY",
-        "EASYPROXY_MISUB_ADMIN_PASSWORD",
-        "EASYPROXY_MISUB_COOKIE_SECRET",
-        "EASYPROXY_MANIFEST_TOKEN",
-        "EASYPROXY_ECH_TOKEN",
-        "EASYPROXY_BACKUP_PASSPHRASE",
-        "EASYPROXY_AGGREGATOR_SHARED_TOKEN",
-        "EASYPROXY_AGGREGATOR_ISSUE91_SUB_URL_B64"
-      ]
-    }
   ]
 }

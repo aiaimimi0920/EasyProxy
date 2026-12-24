@@ -277,7 +277,9 @@ def main() -> int:
         missing_stable_source_refs = list(required_stable_source_refs)
         container_networks = collect_container_networks(container_name)
 
+        node_probe_ns = 0
         while time.time() < probe_deadline:
+            probe_start = time.monotonic_ns()
             failure_stage = "node-discovery"
             last_nodes, last_source_sync = fetch_nodes_and_source_sync(base_url, management_password)
             all_nodes = list(last_nodes.get("nodes") or [])
@@ -289,6 +291,7 @@ def main() -> int:
                 network_container=container_name,
                 deadline=direct_deadline,
             )
+            node_probe_ns += time.monotonic_ns() - probe_start
             stable_source_refs = {
                 str(item.get("source_ref") or "").strip()
                 for item in stable_results
@@ -481,6 +484,7 @@ def main() -> int:
             cleanup_attempted = True
             lifecycle.cleanup()
             payload["container_cleanup_confirmed"] = True
+        payload["node_probe_ns"] = node_probe_ns
         failure_stage = "summary-write"
         write_json_file(summary_path, payload)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
