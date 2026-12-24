@@ -14,7 +14,7 @@ def test_published_contract_matches_real_entry_actions_and_exact_secret_set():
     declaration = json.loads((root / "deployment.json").read_bytes())
     assert manifest["schemaVersion"] == 3 and declaration["schemaVersion"] == 2
     assert manifest["id"] == APPLICATION_ID and set(manifest["actions"]) == ACTIONS - {"repair"}
-    assert manifest["version"] == "1.1.5" and "repairs" not in manifest
+    assert manifest["version"] == "1.1.6" and "repairs" not in manifest
     assert manifest["runtime"] == {"runner": "ubuntu-24.04", "powershell": "7.6.9", "python": "3.12", "node": "22"}
     assert set(manifest["secrets"]) == SECRETS and len(manifest["secrets"]) == len(SECRETS)
     assert (root / manifest["entrypoint"]).is_file()
