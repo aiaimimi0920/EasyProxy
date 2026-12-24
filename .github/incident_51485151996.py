@@ -71,9 +71,14 @@ def verify_r2(owner, config):
     rows = listing['Contents']
     check(listing['IsTruncated'] is False and listing['KeyCount'] == len(rows))
     print('INCIDENT stage-count', len(rows), 'sync-attempted', any(r['Key'] == PREFIX+'misub-managed-sync.json' for r in rows))
-    for name in ('github-environment','pages-publication','ech-publication','database-migration','misub-migration','migration-backup','migration-verified'):
-        if any(r['Key']==PREFIX+name+'.json' for r in rows):print('INCIDENT stage',name)
-    check({r['Key'] for r in rows} >= {PREFIX + k + '.json' for k in STAGES | {'aggregator-audit-result'}})
+    STAGES.update(('github-environment','pages-publication','ech-publication'))
+    check({r['Key'] for r in rows} == {PREFIX + k + '.json' for k in STAGES | {'aggregator-audit-result'}})
+    response = store.client.get_object(Bucket=store.bucket, Key='_sba/backups/' + OP + '/misub.age')
+    with closing(response['Body']) as body:
+        backup = body.read(16777217)
+    check(backup.startswith(b'age-encryption.org/v1\n') and len(backup)<=16777216)
+    print('INCIDENT encrypted-backup',len(backup),digest(backup))
+    print('INCIDENT audit-evidence',digest(read_stage(store,'aggregator-audit-result')))
     for row in rows:
         check('2026-12-24T01:44:55' <= row['LastModified'].isoformat()[:19] <= '2026-12-24T01:55:47')
     for stage in STAGES:
@@ -116,6 +121,15 @@ def misub(api, config, uris):
     expected = quota_filtered_expected(expected, data, manifest)
     sources = manifest['sources']
     print('INCIDENT manifest-counts', len(expected), len(sources))
+    if len(expected)!=len(sources):
+        from misub_sync import _diff
+        for key in ('subscriptions','profiles'):
+            diff = _diff(data[key],desired[key])
+            print('INCIDENT delta',key,len(diff['added']),len(diff['updated']),len(diff['removed']))
+            if key=='subscriptions':
+                print('INCIDENT delta-runtime',sum(bool(re.fullmatch(r'proxy_runtime_node_\d+', r['id'])) for r in diff['updated']))
+        check(api.snapshot()==data)
+        print('INCIDENT same-readback')
     check(len(expected) == len(sources) and set(expected) == {r['id'] for r in sources})
     for row in sources:
         target = expected[row['id']]
