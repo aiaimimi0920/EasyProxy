@@ -2,6 +2,7 @@ from pathlib import Path
 from copy import deepcopy
 import importlib.util
 import sys
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -17,10 +18,14 @@ def test_misub_refresh_runs_only_after_stable_verification_and_keeps_extra_provi
     refresh = steps[names.index("Refresh MiSub runtime nodes from verified stable release")]
     assert names.index(refresh["name"]) > names.index("Re-verify canonical stable artifacts")
     assert "always()" not in refresh["if"]
-    assert "ADDITIONAL_SUBSCRIPTIONS_JSON" in refresh["env"]
-    assert "sync-misub-runtime-sources.py" in refresh["run"]
-    assert 'command.extend(["--subscription-url", url.strip()])' in refresh["run"]
+    assert "MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON" in refresh["env"]
+    assert "sync-misub-runtime-sources.py --release-sources --run-cron" in refresh["run"]
     assert "secrets.MISUB_ADMIN_PASSWORD" in refresh["env"]["MISUB_ADMIN_PASSWORD"]
+    cloud = yaml.safe_load((ROOT / ".github/workflows/deploy-cloudflare.yml").read_text(encoding="utf-8"))
+    sync = next(s for s in cloud["jobs"]["sync-misub-ech-profile"]["steps"] if "--release-sources" in s.get("run", ""))
+    assert "--run-cron" not in sync["run"]
+    for name in ("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON", "AGGREGATOR_EFFECTIVE_URL", "MISUB_MANIFEST_PROFILE_ID"):
+        assert sync["env"][name] == refresh["env"][name]
 
 
 @pytest.fixture
@@ -98,11 +103,52 @@ def test_runtime_refresh_refuses_concurrent_user_edits(runtime_sync):
     assert session.saved is None
 
 
-def test_runtime_refresh_rejects_stale_manifest(runtime_sync):
+def test_runtime_refresh_rejects_stale_manifest(runtime_sync, monkeypatch):
     module, session = runtime_sync
     session.stale_manifest = True
+    sys.argv.append("--run-cron")
+    cron = Mock()
+    monkeypatch.setattr(module.requests, "get", cron)
     with pytest.raises(RuntimeError, match="newly saved proxy nodes"):
         module.main()
+    cron.assert_not_called()
+
+
+def test_release_refresh_audits_all_sources_before_authenticated_cron(runtime_sync, monkeypatch):
+    module, session = runtime_sync
+    monkeypatch.setattr(sys, "argv", ["sync", "--base-url", "https://misub.example", "--release-sources", "--run-cron"])
+    monkeypatch.setenv("AGGREGATOR_EFFECTIVE_URL", "https://primary.example/sub")
+    monkeypatch.setenv("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON", '[" https://extra.example/sub ", "", "https://primary.example/sub"]')
+    events = []
+
+    def audit(**kwargs):
+        events.append(kwargs["subscriptions"])
+        return {"nodes": {"stable_available_uris": ["ss://fresh"]}}
+
+    def cron(url, headers, timeout):
+        assert session.saved and headers == {"Authorization": "Bearer test-cron"}
+        events.append(url)
+        response = Mock()
+        response.json.return_value = {"success": True}
+        return response
+
+    monkeypatch.setattr(module, "run_runtime_audit", audit)
+    monkeypatch.setattr(module.requests, "get", cron)
+    assert module.main() == 0
+    assert events == [["https://primary.example/sub", "https://extra.example/sub"], "https://misub.example/cron"]
+
+
+def test_release_refresh_rejects_bad_inputs_before_writing(runtime_sync, monkeypatch):
+    module, session = runtime_sync
+    monkeypatch.setattr(sys, "argv", ["sync", "--base-url", "https://misub.example", "--release-sources", "--run-cron"])
+    monkeypatch.setenv("AGGREGATOR_EFFECTIVE_URL", "https://primary.example/sub")
+    monkeypatch.setenv("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON", '[42]')
+    with pytest.raises(RuntimeError, match="string array"):
+        module.main()
+    monkeypatch.delenv("MISUB_CRON_SECRET")
+    with pytest.raises(RuntimeError, match="MISUB_CRON_SECRET"):
+        module.main()
+    assert session.saved is None
 
 
 def test_empty_audit_does_not_replace_existing_nodes(runtime_sync, monkeypatch):

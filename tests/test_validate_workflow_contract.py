@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "validate.yml"
@@ -19,6 +21,8 @@ class ValidateWorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.reusable_workflow = REUSABLE_WORKFLOW.read_text(encoding="utf-8")
+        cls.shared = yaml.safe_load(cls.reusable_workflow)
+        cls.steps = cls.shared["jobs"]["validate"]["steps"]
         cls.cloudflare_workflow = CLOUDFLARE_WORKFLOW.read_text(encoding="utf-8")
         cls.backup_workflow = BACKUP_WORKFLOW.read_text(encoding="utf-8")
         cls.restore_workflow = RESTORE_WORKFLOW.read_text(encoding="utf-8")
@@ -33,16 +37,43 @@ class ValidateWorkflowContractTests(unittest.TestCase):
         self.assertIn("go vet ./...", self.reusable_workflow)
         self.assertIn("topology validate", self.reusable_workflow)
 
-    def test_root_test_workflows_install_shared_dependencies(self):
-        for workflow in (
-            self.reusable_workflow,
-            self.cloudflare_workflow,
-            self.aggregator_workflow,
-            self.publish_ghcr_workflow,
+    def test_read_only_preflights_keep_their_original_test_matrix(self):
+        inputs = self.shared["on"]["workflow_call"]["inputs"]
+        defaults = {key: spec["default"] for key, spec in inputs.items()}
+        self.assertEqual(self.shared["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets.", self.reusable_workflow)
+        for text, job, expected in (
+            (self.workflow, "validate", {"repository_checks", "frontend", "misub"}),
+            (self.publish_ghcr_workflow, "preflight", {"frontend", "misub"}),
+            (self.cloudflare_workflow, "preflight", {"cloudflare", "misub"}),
+            (self.aggregator_workflow, "preflight", set()),
         ):
-            self.assertIn("python -m pip install -r requirements-ci.txt", workflow)
-            self.assertIn("python -m pytest -q tests", workflow)
-            self.assertNotIn('python -m unittest discover -s "tests"', workflow)
+            workflow = yaml.safe_load(text)
+            caller = workflow["jobs"][job]
+            with self.subTest(workflow=workflow["name"]):
+                self.assertEqual(caller["uses"], "./.github/workflows/reusable-validate.yml")
+                self.assertNotIn("secrets", caller)
+                self.assertEqual(caller.get("permissions", workflow["permissions"]), {"contents": "read"})
+                flags = defaults | caller.get("with", {})
+                self.assertEqual({key for key, enabled in flags.items() if enabled}, expected)
+                self.assertNotIn("python -m pytest -q tests", text)
+                for name, downstream in workflow["jobs"].items():
+                    if name.startswith("deploy") or name == "publish":
+                        self.assertEqual(downstream["needs"], "preflight")
+
+    def test_preflight_command_guards(self):
+        commands = {(s.get("working-directory"), s["run"]): s.get("if") for s in self.steps if "run" in s}
+        for command in ("python -m pip install -r requirements-ci.txt", "python -m pytest -q tests",
+                        'python -m unittest discover -s "upstreams/aggregator/tests" -p "test_*.py" -v'):
+            self.assertIsNone(commands[None, command])
+        self.assertIsNone(commands["service/base", "go test -count=1 ./..."])
+        self.assertEqual(commands["tools/easyproxyctl", "go test -count=1 ./..."], "inputs.repository_checks || inputs.cloudflare")
+        self.assertEqual(commands["upstreams/ech-workers", "go test -count=1 ./..."], "inputs.cloudflare")
+        self.assertEqual(commands["upstreams/misub", "npm run test:run"], "inputs.misub")
+        for command in ("npm ci", "npm run test", "npm run lint", "npm run build"):
+            self.assertEqual(commands["service/base/frontend", command], "inputs.frontend")
+        self.assertEqual(self.shared["jobs"]["native-tun-e2e"]["if"], "inputs.repository_checks")
+        self.assertNotIn('python -m unittest discover -s "tests"', self.reusable_workflow)
         self.assertTrue(any(requirement.startswith("pytest") for requirement in self.root_test_requirements))
         self.assertIn("websockets", self.root_test_requirements)
 
@@ -54,7 +85,24 @@ class ValidateWorkflowContractTests(unittest.TestCase):
         self.assertIn('--attach-profile-id "${runtime_profile_id}"', self.cloudflare_workflow)
 
     def test_cloudflare_preflight_uses_highest_required_go_version(self):
-        self.assertIn("go-version-file: upstreams/ech-workers/go.mod", self.cloudflare_workflow)
+        setup = next(step["with"] for step in self.steps if step.get("uses", "").startswith("actions/setup-go@"))
+        def version(path):
+            lines = (REPO_ROOT / path).read_text(encoding="utf-8").splitlines()
+            return tuple(map(int, next(line.split()[1] for line in lines if line.startswith("go ")).split(".")))
+
+        modules = ["service/base", "tools/easyproxyctl", "upstreams/ech-workers"]
+        self.assertEqual(version(setup["go-version-file"]), max(version(f"{m}/go.mod") for m in modules))
+        self.assertEqual(set(setup["cache-dependency-path"].splitlines()), {f"{m}/go.sum" for m in modules})
+
+    def test_ghcr_only_publisher_can_write_and_caches_are_per_image(self):
+        jobs = yaml.safe_load(self.publish_ghcr_workflow)["jobs"]
+        self.assertEqual(jobs["publish"]["permissions"]["packages"], "write")
+        self.assertEqual(jobs["runtime-e2e"]["permissions"]["packages"], "read")
+        builds = [s["with"] for s in jobs["publish"]["steps"] if s.get("id") in {"build_service", "build_worker"}]
+        self.assertEqual(len({b["cache-from"] for b in builds}), 2)
+        for build in builds:
+            self.assertIn("scope=", build["cache-from"])
+            self.assertEqual(build["cache-to"], build["cache-from"] + ",mode=max")
 
     def test_each_wrangler_action_receives_the_cloudflare_token_input(self):
         action = "uses: cloudflare/wrangler-action@v3"
@@ -131,9 +179,14 @@ class ValidateWorkflowContractTests(unittest.TestCase):
             self.assertIn("if-no-files-found: error", upload)
 
     def test_misub_resources_use_strict_lifecycle_cli(self):
-        self.assertIn('easyproxyctl" cloud "$mode"', self.cloudflare_workflow)
-        self.assertIn('easyproxyctl" cloud verify', self.cloudflare_workflow)
-        self.assertNotIn("continuing in case the project already exists", self.cloudflare_workflow)
+        script = "scripts/resolve-misub-resources.sh"
+        self.assertIn(f"run: bash {script}", self.cloudflare_workflow)
+        resolver = (REPO_ROOT / script).read_text(encoding="utf-8")
+        resolve = resolver.index('easyproxyctl" cloud "$mode"')
+        verify = resolver.index('easyproxyctl" cloud verify')
+        self.assertLess(resolve, verify)
+        self.assertLess(verify, resolver.index('>> "$GITHUB_OUTPUT"'))
+        self.assertNotIn("continuing in case the project already exists", self.cloudflare_workflow + resolver)
 
     def test_lifecycle_workflows_build_easyproxyctl_entrypoint(self):
         for workflow in (

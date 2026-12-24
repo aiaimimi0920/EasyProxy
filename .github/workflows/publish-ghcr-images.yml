@@ -34,111 +34,27 @@ env:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   preflight:
     name: Release preflight validation
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.10'
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: service/base/go.mod
-          cache-dependency-path: service/base/go.sum
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            upstreams/misub/package-lock.json
-            service/base/frontend/package-lock.json
-
-      - name: Install Python test dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-ci.txt
-
-      - name: Run root script smoke tests
-        shell: pwsh
-        run: |
-          python -m pytest -q tests
-
-      - name: Run aggregator regression tests
-        shell: pwsh
-        run: |
-          python -m unittest discover -s "upstreams/aggregator/tests" -p "test_*.py" -v
-
-      - name: Install MiSub test dependencies
-        shell: pwsh
-        working-directory: upstreams/misub
-        run: |
-          npm ci
-
-      - name: Run MiSub unit tests
-        shell: pwsh
-        working-directory: upstreams/misub
-        run: |
-          npm run test:run
-
-      - name: Install frontend dependencies
-        shell: pwsh
-        working-directory: service/base/frontend
-        run: |
-          npm ci
-
-      - name: Run frontend tests
-        shell: pwsh
-        working-directory: service/base/frontend
-        run: |
-          npm run test
-
-      - name: Lint frontend
-        shell: pwsh
-        working-directory: service/base/frontend
-        run: |
-          npm run lint
-
-      - name: Build tracked frontend assets
-        shell: pwsh
-        working-directory: service/base/frontend
-        run: |
-          npm run build
-
-      - name: Verify tracked frontend assets are current
-        shell: pwsh
-        run: |
-          git diff --exit-code -- service/base/internal/monitor/assets
-
-      - name: Run all service/base Go tests
-        shell: pwsh
-        working-directory: service/base
-        run: |
-          go test -count=1 ./...
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-validate.yml
+    with:
+      repository_checks: false
 
   publish:
     name: Build and publish GHCR images
     runs-on: ubuntu-latest
     needs: preflight
+    permissions:
+      contents: read
+      packages: write
     outputs:
       owner_lc: ${{ steps.prep.outputs.owner_lc }}
       target: ${{ steps.prep.outputs.target }}
       release_tag: ${{ steps.prep.outputs.release_tag }}
-      platforms: ${{ steps.prep.outputs.platforms }}
       service_digest: ${{ steps.build_service.outputs.digest }}
     concurrency:
       group: ghcr-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.target || 'both' }}
@@ -150,20 +66,13 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.10'
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
       - name: Resolve publish inputs
         id: prep
         shell: bash
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
 
@@ -173,15 +82,14 @@ jobs:
             release_tag="${GITHUB_REF_NAME}"
             platforms="linux/amd64,linux/arm64"
           else
-            target="${{ inputs.target }}"
-            release_tag="${{ inputs.release_tag }}"
-            platforms="${{ inputs.platforms }}"
-            if [[ -z "${release_tag}" ]]; then
-              release_tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-            fi
+            target="${INPUT_TARGET}"
+            release_tag="${INPUT_RELEASE_TAG:-release-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}}"
+            platforms="${INPUT_PLATFORMS}"
           fi
 
-          [[ "${release_tag}" =~ ^(release-|v) ]] || { echo "release tag must start with release- or v" >&2; exit 1; }
+          [[ "${release_tag}" =~ ^(release-|v)[A-Za-z0-9._-]+$ && ${#release_tag} -le 128 ]] || { echo "Invalid release image tag" >&2; exit 1; }
+          [[ "${target}" =~ ^(both|easyproxy|ech-workers)$ ]] || exit 1
+          [[ "${platforms}" =~ ^linux/amd64(,linux/arm64)?$ ]] || exit 1
 
           echo "owner_lc=${owner_lc}" >> "$GITHUB_OUTPUT"
           echo "target=${target}" >> "$GITHUB_OUTPUT"
@@ -189,20 +97,21 @@ jobs:
           echo "version=${release_tag}" >> "$GITHUB_OUTPUT"
           echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
 
+      - name: Set up QEMU
+        if: contains(steps.prep.outputs.platforms, 'linux/arm64')
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install distribution dependencies
-        if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'easyproxy'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install boto3 PyYAML pynacl
 
       - name: Extract metadata for EasyProxy service image
         if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'easyproxy'
@@ -226,8 +135,8 @@ jobs:
           labels: ${{ steps.meta_service.outputs.labels }}
           sbom: true
           provenance: mode=max
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=easyproxy-service
+          cache-to: type=gha,scope=easyproxy-service,mode=max
 
       - name: Pull EasyProxy service image for smoke
         if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'easyproxy'
@@ -265,8 +174,8 @@ jobs:
           labels: ${{ steps.meta_worker.outputs.labels }}
           sbom: true
           provenance: mode=max
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ech-workers
+          cache-to: type=gha,scope=ech-workers,mode=max
 
       - name: Pull ech-workers image for smoke
         if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'ech-workers'
@@ -304,6 +213,9 @@ jobs:
   runtime-e2e:
     name: End-to-end EasyProxy runtime validation
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     needs: publish
     if: ${{ needs.publish.result == 'success' && (needs.publish.outputs.target == 'both' || needs.publish.outputs.target == 'easyproxy') }}
 
@@ -311,6 +223,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Set up Python
@@ -349,12 +262,8 @@ jobs:
           [System.IO.File]::WriteAllText($configPath, [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:EASYPROXY_RUNTIME_CONFIG_YAML_B64)))
           "EASYPROXY_RUNTIME_CONFIG_PATH=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Install PowerShell validation dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install PyYAML requests
+      - name: Install runtime audit dependencies
+        run: python -m pip install PyYAML requests
 
       - name: Run end-to-end EasyProxy runtime validation
         id: runtime

@@ -1,8 +1,5 @@
 name: Validate
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 'on':
   push:
     branches:
@@ -13,8 +10,11 @@ env:
 permissions:
   contents: read
 
+# Supersede stale PR builds only; keep each main push and manual run independent.
+concurrency:
+  group: validate-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     uses: ./.github/workflows/reusable-validate.yml
-    permissions:
-      contents: read

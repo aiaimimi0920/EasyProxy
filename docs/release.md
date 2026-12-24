@@ -75,13 +75,18 @@ Record the image ID and evidence directory. The validation must use disposable,
 label-scoped resources and must not start, stop, replace, or attach the legacy
 `easy-proxy` container.
 
-CI workflows:
+### Actions 预检范围
 
-- `.github/workflows/validate.yml`
-- `.github/workflows/publish-ghcr-images.yml`
-- `.github/workflows/publish-github-release.yml`
-- `.github/workflows/deploy-cloudflare.yml`
-- `.github/workflows/deploy-aggregator.yml`
+以下入口调用只读的 [reusable-validate.yml](../.github/workflows/reusable-validate.yml)，不传入部署密钥。共同必跑根目录 pytest、Aggregator 回归和 `service/base` Go 测试。每次调用独立执行，不复用其他提交的测试结果。
+
+| 入口 | 共同检查之外的内容 |
+| --- | --- |
+| `validate.yml` | CLI 与拓扑、Go 格式与 vet、有效行数、MiSub、前端测试与构建、发布契约、工作树差异、Linux TUN 双网序 E2E |
+| `publish-ghcr-images.yml` | MiSub、前端测试与构建、嵌入资源差异；发布后另跑对应镜像的冒烟与服务运行时验收 |
+| `deploy-cloudflare.yml` | MiSub、CLI、Worker 鉴权与中继、ECH Go 测试 |
+| `deploy-aggregator.yml` | 仅共同检查；定时触发还需开启 `EASYPROXY_AGGREGATOR_ENABLE_SCHEDULE` |
+
+同一 PR 的新提交会取消旧的 `Validate` 运行，不会取消主干、手动或发布任务。原生发布为独立流程，见下文。
 
 ### What native publication does and does not validate
 

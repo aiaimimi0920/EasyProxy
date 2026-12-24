@@ -44,86 +44,20 @@ permissions:
   contents: read
   deployments: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   preflight:
     name: Deploy preflight validation
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.10'
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: upstreams/ech-workers/go.mod
-          cache-dependency-path: |
-            service/base/go.sum
-            tools/easyproxyctl/go.sum
-            upstreams/ech-workers/go.sum
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: upstreams/misub/package-lock.json
-
-      - name: Install Python test dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-ci.txt
-
-      - name: Run root script smoke tests
-        shell: pwsh
-        run: |
-          python -m pytest -q tests
-
-      - name: Run Worker authentication and relay tests
-        shell: pwsh
-        run: node --test workers/ech-workers-cloudflare/src/auth.test.mjs workers/ech-workers-cloudflare/src/session.test.mjs workers/aggregator-seed-relay/src/index.test.mjs
-
-      - name: Run ECH helper tests
-        shell: pwsh
-        working-directory: upstreams/ech-workers
-        run: go test ./...
-
-      - name: Run aggregator regression tests
-        shell: pwsh
-        run: |
-          python -m unittest discover -s "upstreams/aggregator/tests" -p "test_*.py" -v
-
-      - name: Install MiSub test dependencies
-        shell: pwsh
-        working-directory: upstreams/misub
-        run: |
-          npm ci
-
-      - name: Run MiSub unit tests
-        shell: pwsh
-        working-directory: upstreams/misub
-        run: |
-          npm run test:run
-
-      - name: Run all service/base Go tests
-        shell: pwsh
-        working-directory: service/base
-        run: |
-          go test -count=1 ./...
-
-      - name: Run easyproxyctl Go tests
-        shell: pwsh
-        working-directory: tools/easyproxyctl
-        run: |
-          go test -count=1 ./...
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-validate.yml
+    with:
+      repository_checks: false
+      frontend: false
+      cloudflare: true
 
   deploy-misub-pages:
     name: Deploy MiSub Pages
@@ -156,7 +90,6 @@ jobs:
           python-version: '3.12'
 
       - name: Assert MiSub deployment secrets
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -184,7 +117,6 @@ jobs:
         run: python -m pip install PyYAML requests
 
       - name: Build easyproxyctl
-        shell: bash
         working-directory: tools/easyproxyctl
         run: go build -o "${RUNNER_TEMP}/easyproxyctl" ./cmd/easyproxyctl
 
@@ -198,7 +130,6 @@ jobs:
 
       - name: Resolve and attest MiSub Cloudflare resources
         id: misub_resources
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -209,69 +140,10 @@ jobs:
           DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
           INPUT_PROJECT_NAME: ${{ inputs.misub_project_name }}
           INPUT_BRANCH_NAME: ${{ inputs.misub_branch }}
-        run: |
-          set -euo pipefail
-          mode="$DEPLOYMENT_MODE"
-          project_name="$INPUT_PROJECT_NAME"
-          branch_name="$INPUT_BRANCH_NAME"
-          git check-ref-format "refs/heads/${branch_name}" >/dev/null || { echo "::error::Invalid MiSub branch name"; exit 1; }
-          db_name="${MISUB_D1_DATABASE_NAME:-$project_name}"
-          db_binding="${MISUB_D1_DATABASE_BINDING:-MISUB_DB}"
-          topology_path="${RUNNER_TEMP}/topology.yaml"
-          resource_state_path="${RUNNER_TEMP}/cloud-resources.json"
-          runtime_config_path="${RUNNER_TEMP}/misub-wrangler.runtime.jsonc"
-          manifest_path="${RUNNER_TEMP}/deployment-manifest.json"
-          backup_path="${RUNNER_TEMP}/misub-before-update-${GITHUB_RUN_ID}.age"
-
-          python scripts/materialize-cloud-topology.py \
-            --base topology.example.yaml \
-            --output "$topology_path" \
-            --pages-project "$project_name" \
-            --d1-database "$db_name"
-          "${RUNNER_TEMP}/easyproxyctl" cloud "$mode" \
-            --topology "$topology_path" \
-            --state-output "$resource_state_path" \
-            --wrangler-dir upstreams/misub \
-            --production-branch "$branch_name"
-
-          db_id="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['d1']['id'])" "$resource_state_path")"
-          pages_id="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['pages']['id'])" "$resource_state_path")"
-          deployment_name="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['deployment_name'])" "$resource_state_path")"
-          python "${GITHUB_WORKSPACE}/scripts/materialize-misub-wrangler.py" \
-            --base-config "${GITHUB_WORKSPACE}/upstreams/misub/wrangler.jsonc" \
-            --output "$runtime_config_path" \
-            --project-name "$project_name" \
-            --deployment-name "$deployment_name" \
-            --public-url "${MISUB_PUBLIC_URL}" \
-            --callback-url "${MISUB_CALLBACK_URL}" \
-            --d1-binding "$db_binding" \
-            --d1-database-name "$db_name" \
-            --d1-database-id "$db_id"
-
-          "${RUNNER_TEMP}/easyproxyctl" manifest build \
-            --topology "$topology_path" \
-            --output "$manifest_path" \
-            --resource-id "pages=$pages_id" \
-            --resource-id "d1=$db_id"
-          "${RUNNER_TEMP}/easyproxyctl" cloud verify \
-            --topology "$topology_path" \
-            --manifest "$manifest_path" \
-            --state-output "$resource_state_path" \
-            --wrangler-config "$runtime_config_path" \
-            --wrangler-dir upstreams/misub
-
-          echo "project_name=$project_name" >> "$GITHUB_OUTPUT"
-          echo "branch_name=$branch_name" >> "$GITHUB_OUTPUT"
-          echo "database_name=$db_name" >> "$GITHUB_OUTPUT"
-          echo "database_id=$db_id" >> "$GITHUB_OUTPUT"
-          echo "topology_path=$topology_path" >> "$GITHUB_OUTPUT"
-          echo "manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
-          echo "backup_path=$backup_path" >> "$GITHUB_OUTPUT"
-          echo "runtime_config_path=$runtime_config_path" >> "$GITHUB_OUTPUT"
+        run: bash scripts/resolve-misub-resources.sh
 
       - name: Create encrypted pre-update MiSub backup
         if: ${{ inputs.deployment_mode == 'update' }}
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -299,7 +171,6 @@ jobs:
           retention-days: 30
 
       - name: Enforce GitHub Actions as MiSub deployment authority
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -311,7 +182,6 @@ jobs:
             --project-name "$PROJECT_NAME"
 
       - name: Apply runtime config and expand-only D1 migrations
-        shell: bash
         working-directory: upstreams/misub
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -322,7 +192,6 @@ jobs:
           npx wrangler d1 migrations apply "${{ steps.misub_resources.outputs.database_name }}" --remote
 
       - name: Sync MiSub Pages secrets
-        shell: bash
         working-directory: upstreams/misub
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -354,7 +223,6 @@ jobs:
 
       - name: Verify MiSub Pages deployment
         if: ${{ inputs.run_verification }}
-        shell: bash
         env:
           MISUB_PUBLIC_URL: ${{ vars.EASYPROXY_MISUB_PUBLIC_URL }}
           MISUB_ADMIN_PASSWORD: ${{ secrets.MISUB_ADMIN_PASSWORD }}
@@ -367,18 +235,10 @@ jobs:
           DEPLOYMENT_URL: ${{ steps.deploy_misub.outputs['deployment-url'] }}
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install requests PyYAML
           if [[ "$DEPLOYED_BRANCH_NAME" == "$REQUESTED_BRANCH_NAME" && "$DEPLOYED_BRANCH_NAME" == "main" ]]; then
             base_url="https://${DEPLOYED_PROJECT_NAME}.pages.dev"
           else
-            base_url="$DEPLOYMENT_ALIAS_URL"
-            if [[ -z "$base_url" ]]; then
-              base_url="$DEPLOYMENT_URL"
-            fi
-            if [[ -z "$base_url" ]]; then
-              base_url="${MISUB_PUBLIC_URL}"
-            fi
+            base_url="${DEPLOYMENT_ALIAS_URL:-${DEPLOYMENT_URL:-$MISUB_PUBLIC_URL}}"
           fi
           python scripts/verify-misub-deploy.py \
             --base-url "${base_url}" \
@@ -393,7 +253,6 @@ jobs:
           retention-days: 90
 
       - name: MiSub deploy summary
-        shell: bash
         env:
           DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
           PROJECT_NAME: ${{ steps.misub_resources.outputs.project_name }}
@@ -433,13 +292,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install ECH verification dependencies
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install requests websockets
+        run: python -m pip install requests websockets
 
       - name: Assert Worker deployment secrets
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -456,7 +311,6 @@ jobs:
 
       - name: Resolve exact Worker identity
         id: worker_identity
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -472,7 +326,6 @@ jobs:
 
       - name: Prove update is not an implicit token rotation
         if: ${{ inputs.deployment_mode == 'update' }}
-        shell: bash
         env:
           ECH_WORKER_PUBLIC_URL: ${{ vars.EASYPROXY_ECH_WORKER_PUBLIC_URL }}
           ECH_TOKEN: ${{ secrets.ECH_TOKEN }}
@@ -481,7 +334,6 @@ jobs:
           python scripts/verify-ech-worker-deploy.py --base-url "$ECH_WORKER_PUBLIC_URL"
 
       - name: Sync ech-workers-cloudflare secret
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -501,7 +353,6 @@ jobs:
 
       - name: Verify ech-workers-cloudflare deployment
         if: ${{ inputs.run_verification }}
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -516,7 +367,6 @@ jobs:
           python scripts/verify-ech-worker-deploy.py --base-url "${ECH_WORKER_PUBLIC_URL}"
 
       - name: Worker deploy summary
-        shell: bash
         run: |
           {
             echo "## ech-workers-cloudflare deploy completed"
@@ -540,12 +390,12 @@ jobs:
           submodules: recursive
 
       - name: Set up Python
+        if: inputs.run_verification
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Assert relay deployment secrets
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -561,7 +411,6 @@ jobs:
           done
 
       - name: Sync relay upstream secret
-        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -581,17 +430,14 @@ jobs:
 
       - name: Verify aggregator seed relay deployment
         if: ${{ inputs.run_verification }}
-        shell: bash
         env:
           RELAY_URL: ${{ vars.EASYPROXY_AGGREGATOR_ISSUE91_RELAY_URL }}
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
           python -m pip install requests PyYAML
           python scripts/verify-aggregator-seed-relay.py --base-url "${RELAY_URL%/issue91}"
 
       - name: Relay deploy summary
-        shell: bash
         run: |
           {
             echo "## aggregator seed relay deploy completed"
@@ -628,8 +474,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install profile sync dependencies
+        run: python -m pip install requests PyYAML
+
       - name: Synchronize MiSub connector manifest profile
-        shell: bash
         env:
           DEPLOY_TARGET: ${{ inputs.target }}
           AGGREGATOR_PUBLIC_BASE_URL: ${{ vars.EASYPROXY_AGGREGATOR_PUBLIC_BASE_URL }}
@@ -645,9 +493,6 @@ jobs:
           ECH_TOKEN: ${{ secrets.ECH_TOKEN }}
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install requests PyYAML
-
           if [[ -z "${MISUB_PUBLIC_URL:-}" || -z "${MISUB_ADMIN_PASSWORD:-}" || -z "${MISUB_MANIFEST_TOKEN:-}" || -z "${ECH_WORKER_PUBLIC_URL:-}" || -z "${ECH_TOKEN:-}" ]]; then
             echo "::error::MiSub profile sync requires MISUB_PUBLIC_URL, MISUB_ADMIN_PASSWORD, MISUB_MANIFEST_TOKEN, ECH_WORKER_PUBLIC_URL, and ECH_TOKEN."
             exit 1
@@ -675,32 +520,9 @@ jobs:
             --artifact-name public-effective \
             --expected-url "${AGGREGATOR_EFFECTIVE_URL}"
 
-          python - <<'PY'
-          import json
-          import os
-          import subprocess
-          import sys
-
-          command = [
-              sys.executable,
-              "scripts/sync-misub-runtime-sources.py",
-              "--base-url", os.environ["MISUB_PUBLIC_URL"],
-              "--profile-id", os.environ.get("MISUB_MANIFEST_PROFILE_ID", "aggregator-global"),
-              "--profile-name", "Aggregator Global",
-              "--subscription-url", os.environ["AGGREGATOR_EFFECTIVE_URL"],
-          ]
-
-          extras = json.loads(os.environ.get("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON") or "[]")
-          if not isinstance(extras, list):
-              raise SystemExit("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON must be a JSON array")
-          for item in extras:
-              value = str(item or "").strip()
-              if value:
-                  command.extend(["--subscription-url", value])
-
-          completed = subprocess.run(command, check=False)
-          raise SystemExit(completed.returncode)
-          PY
+          python scripts/sync-misub-runtime-sources.py --release-sources \
+            --base-url "${MISUB_PUBLIC_URL}" \
+            --profile-id "${runtime_profile_id}"
 
           python scripts/sync-misub-ech-profile.py --connector-only \
             --base-url "${MISUB_PUBLIC_URL}" \
@@ -713,7 +535,6 @@ jobs:
             --worker-url "${ECH_WORKER_PUBLIC_URL}:443"
 
       - name: MiSub connector profile sync summary
-        shell: bash
         run: |
           {
             echo "## MiSub ECH connector profile synchronized"

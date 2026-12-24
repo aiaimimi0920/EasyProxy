@@ -188,6 +188,18 @@ def build_runtime_source(uri: str, source_id: str, source_group: str, note: str,
     }
 
 
+def release_sources() -> list[str]:
+    """Keep private providers in the audited MiSub profile, not in the public release."""
+    primary = os.environ.get("AGGREGATOR_EFFECTIVE_URL", "").strip()
+    ensure(bool(primary), "AGGREGATOR_EFFECTIVE_URL is required for release sync")
+    extras = json.loads(os.environ.get("MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON") or "[]")
+    ensure(
+        isinstance(extras, list) and all(isinstance(item, str) for item in extras),
+        "MISUB_ADDITIONAL_SUBSCRIPTIONS_JSON must be a string array",
+    )
+    return [primary, *extras]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Synchronize MiSub runtime proxy profile from shared EasyProxy source audit results.")
     parser.add_argument("--base-url", required=True)
@@ -199,7 +211,10 @@ def main() -> int:
     )
     parser.add_argument("--source-id-prefix", default="proxy_runtime_node")
     parser.add_argument("--source-group", default="Managed Runtime Proxies")
-    parser.add_argument("--subscription-url", action="append", default=[])
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--subscription-url", action="append", default=[])
+    sources.add_argument("--release-sources", action="store_true", help="Read the verified release and extra providers from the workflow environment")
+    parser.add_argument("--run-cron", action="store_true", help="Trigger authenticated MiSub Cron only after manifest verification")
     parser.add_argument("--audit-script", default=str(Path(__file__).resolve().parent / "easyproxy_source_audit.py"))
     parser.add_argument("--docker-network-name", default="EasyAiMi")
     parser.add_argument("--image", default="")
@@ -208,10 +223,13 @@ def main() -> int:
 
     admin_password = os.environ.get("MISUB_ADMIN_PASSWORD", "")
     manifest_token = os.environ.get("MISUB_MANIFEST_TOKEN", "")
-    ensure(admin_password != "", "MISUB_ADMIN_PASSWORD is required")
-    ensure(manifest_token != "", "MISUB_MANIFEST_TOKEN is required")
+    ensure(bool(admin_password.strip()), "MISUB_ADMIN_PASSWORD is required")
+    ensure(bool(manifest_token.strip()), "MISUB_MANIFEST_TOKEN is required")
+    cron_secret = os.environ.get("MISUB_CRON_SECRET", "").strip()
+    if args.run_cron:
+        ensure(bool(cron_secret), "MISUB_CRON_SECRET is required for --run-cron")
 
-    subscription_urls = normalize_string_array(args.subscription_url)
+    subscription_urls = normalize_string_array(release_sources() if args.release_sources else args.subscription_url)
     ensure(subscription_urls, "At least one --subscription-url is required")
 
     base_url = args.base_url.rstrip("/") + "/"
@@ -340,7 +358,6 @@ def main() -> int:
     update_response.raise_for_status()
     ensure(update_response.json().get("success") is True, "MiSub did not confirm the runtime profile update")
 
-    cron_secret = os.environ.get("MISUB_CRON_SECRET", "").strip()
     if cron_secret:
         # The publication workflow owns audited runtime nodes. Cron may update
         # subscription metadata, but must not rewrite this profile independently.
@@ -391,6 +408,12 @@ def main() -> int:
         active_connector_ids.issubset({source.get("id") for source in manifest_sources}),
         "MiSub runtime manifest lost an existing connector",
     )
+
+    if args.run_cron:
+        response = requests.get(base_url + "cron", headers={"Authorization": "Bearer " + cron_secret}, timeout=180)
+        response.raise_for_status()
+        ensure(response.json().get("success") is True, "MiSub Cron did not report success")
+        print("MiSub authenticated Cron completed")
 
     summary = {
         "profile_id": args.profile_id,
