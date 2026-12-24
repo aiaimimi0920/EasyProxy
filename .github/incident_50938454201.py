@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sys
 import traceback
+import uuid
 from contextlib import closing
 
 ROOT = Path('original').resolve(strict=True)
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / '.sba'))
 from aggregator_publish import RAW, PublicArtifacts, _previous, _validate
 from artifact_store import ArtifactStore
 from cloudflare_http import decode_object, secure_session
-from coordination import Coordinator, _encode, r2_store
+from coordination import Coordinator, ETAG, _encode, r2_store
 from misub_sync import MiSubAPI, PROFILE, desired_state, _preserved, quota_filtered_expected
 from refresh_context import context, object_json
 from verify_public import verify_public
@@ -126,6 +127,35 @@ def misub(api, config, uris):
     return data
 
 
+CONTROL = 'd251cbc948c20de6813db32ea89adbd4db0fa6e44372e19c6d847cba1ae5e3c3'
+TAG = '8723ac73bed50b21c19bfffc94c0c7351c57e3443cc4d52b07a8c0299c46395f'
+SNAPSHOT = 'eb77e999f402dc12b43f07c509fab9f51aca8d1931c7f747da1f8c78e780282b'
+
+
+def recover(owner, control, etag, api, data):
+    check(ENV['APPROVAL'] == 'recover-50938454201-' + OP and ENV['GITHUB_RUN_ATTEMPT'] == '1')
+    check(digest(control) == CONTROL and digest(etag.encode()) == TAG and digest(_encode(data)) == SNAPSHOT)
+    inactive()
+    store = owner.store
+    state, previous = owner._read()
+    check(previous == etag and _encode(state) == control and state['active'] == RELEASE and not state['retired']
+          and state['writer'] == {'operationId': OP, 'candidate': RELEASE, 'action': 'refresh'})
+    check(store.read() == (control, etag) and api.snapshot() == data)
+    # The failed run stays failed. Preserve a create-only transition before the single CAS.
+    idle = {**state, 'writer': None, 'revision': uuid.uuid4().hex}
+    proof = _encode({'operationId': OP, 'failedRun': 50938454201, 'inspectionRun': 51480862849,
+                     'recoveryRun': int(ENV['GITHUB_RUN_ID']), 'controlSha256': CONTROL, 'etagSha256': TAG,
+                     'stableSha256': STABLE, 'snapshotSha256': SNAPSHOT, 'idleSha256': digest(_encode(idle)),
+                     'transition': 'verified-published-refresh-to-idle', 'originalResult': 'unknown'})
+    stage = 'verified-refresh-recovery'
+    check(ETAG.fullmatch(store.create_stage(OP, stage, proof)) and read_stage(store, stage) == proof)
+    print('INCIDENT immutable-evidence-confirmed', flush=True)
+    check(api.snapshot() == data and store.read() == (control, etag))
+    raw, new_etag = owner._write(idle, etag)
+    check(new_etag != etag and store.read() == (raw, new_etag) and owner.current_release() == RELEASE)
+    print('INCIDENT CAS-confirmed-idle-active-unchanged')
+
+
 def main():
     config = context(ENV)
     marker = object_json(ENV['EASYPROXY_SBA_OWNER'])
@@ -144,6 +174,8 @@ def main():
             check(result['runId'] == OP and result['manifestSha256'] == STABLE)
             check(api.snapshot() == data and store.read() == (control, etag))
             print('INCIDENT all-readbacks-ok', digest(_encode(data)))
+            if ENV.get('APPROVAL'):
+                recover(owner, control, etag, api, data)
 
 
 if __name__ == '__main__':

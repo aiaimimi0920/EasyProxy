@@ -1,6 +1,11 @@
 name: SBA incident 50938454201
 'on':
   workflow_dispatch:
+    inputs:
+      approval:
+        description: Exact recovery approval for the inspected operation (blank is read only)
+        required: false
+        type: string
 permissions:
   contents: read
   actions: read
@@ -42,4 +47,5 @@ jobs:
           EASYPROXY_MANIFEST_TOKEN: ${{ secrets.EASYPROXY_MANIFEST_TOKEN }}
           EASYPROXY_ECH_TOKEN: ${{ secrets.EASYPROXY_ECH_TOKEN }}
           RUN_READ: ${{ github.token }}
+          APPROVAL: ${{ inputs.approval }}
         run: '"$RUNNER_TEMP/check/bin/python" -I -B incident/.github/incident_50938454201.py'
