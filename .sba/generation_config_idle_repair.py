@@ -1,4 +1,4 @@
-"""准确 1.0.29 GENERATION_CONFIG_UNKNOWN 后的只读门禁；确认 1.0.28 现场完整且 writer 空闲。"""
+"""构建阶段未占锁的受限恢复：确认对应线上版本完整且 writer 空闲。"""
 from aggregator_publish import PublicArtifacts, _previous
 from artifact_store import ArtifactStore
 from coordination import Coordinator, r2_store
@@ -8,6 +8,7 @@ from repair_context import (
     GENERATION_CONFIG_IDLE_ACTIVE_RELEASE as ACTIVE,
     GENERATION_CONFIG_IDLE_CONTEXT as CONTEXT,
     GENERATION_CONFIG_IDLE_PARENT_RELEASE as PARENT,
+    RUNTIME_IDLE_CONTEXT, RUNTIME_IDLE_PARENT_RELEASE, RUNTIME_IDLE_ACTIVE_RELEASE,
 )
 from request import ApplicationRequest
 from worker_api import public_release
@@ -19,12 +20,16 @@ def require(value):
 
 
 def assert_generation_config_idle(request, credentials):
-    require(type(request) is ApplicationRequest and request.action == "repair"
-            and request.context == CONTEXT and request.previous == PARENT
-            and request.application_version == "1.0.31" and configuration_matches(request.config))
-    verify_parent_receipt(credentials["EASYPROXY_GITHUB_TOKEN"])
+    require(type(request) is ApplicationRequest and request.action == "repair" and configuration_matches(request.config))
+    if request.context == RUNTIME_IDLE_CONTEXT:
+        require(request.previous == RUNTIME_IDLE_PARENT_RELEASE and request.application_version == "1.1.1")
+        active = RUNTIME_IDLE_ACTIVE_RELEASE
+    else:
+        require(request.context == CONTEXT and request.previous == PARENT and request.application_version == "1.0.31")
+        active = ACTIVE
+    verify_parent_receipt(credentials["EASYPROXY_GITHUB_TOKEN"], request.context)
     config = request.config
-    expected_public = {"schemaVersion": 1, "applicationId": "easyproxy-cloud", **ACTIVE}
+    expected_public = {"schemaVersion": 1, "applicationId": "easyproxy-cloud", **active}
     require(public_release(config.worker_origin) == expected_public
             and public_release(config.pages_origin) == expected_public)
     store = r2_store(config.account_id, config.bucket, credentials["EASYPROXY_R2_ACCESS_KEY_ID"],
@@ -34,8 +39,8 @@ def assert_generation_config_idle(request, credentials):
         before = store.read()
         require(before is not None)
         owner = Coordinator(store, config.identity("production"), config.inventory_digest)
-        require(owner.current_release() == ACTIVE)
-        prior, _manifest, artifacts = _previous(ArtifactStore(store), public, ACTIVE)
+        require(owner.current_release() == active)
+        prior, _manifest, artifacts = _previous(ArtifactStore(store), public, active)
         require(prior is not None and len(artifacts) == 7)
         require(store.read() == before)
     finally:

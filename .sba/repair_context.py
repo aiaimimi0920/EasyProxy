@@ -1,4 +1,4 @@
-"""仅允许对首个已发布版本的通用 UNKNOWN 声明全资源 pristine 修复。"""
+"""各次受限恢复的固定父任务与现场绑定。可用入口以当前 manifest 为准。"""
 REPAIR_ID = "pristine-initial-deployment"
 PARENT_RELEASE = {"sourceSha": "1fc843033ba5f39384772d1dccb4ccd90deda03d", "applicationVersion": "1.0.0"}
 PARENT_ERROR = "EASYPROXY_SBA_FAILED_OR_UNKNOWN"
@@ -16,6 +16,18 @@ WRITER_IDLE_CONTEXT = {
     "resultDigest": "02c9a83dc885fb23ea7ca8534435a7928c33423128f0c796793fca20b96c789f",
     "errorCode": "EASYPROXY_SBA_WRITER_UNKNOWN",
 }
+
+# 1.1.0 在写入前的 runtime 构建失败；升级必须从实际仍在服务的 1.0.37 开始。
+RUNTIME_IDLE_CONTEXT = {
+    "repairId": "continue-runtime-idle-update",
+    "parentTaskId": "dc-eeb754e1fb1642e38efa59ce5a5cd302",
+    "parentRunId": 51481831507,
+    "requestDigest": "b74deb6bdeeaa1b739a1f04498b1e3ab46adfe92bf599286407762638a75afb4",
+    "resultDigest": "095f726dc1c09c871a70d1d09d9483be30623924788375cbb2e93024c2f09764",
+    "errorCode": "EASYPROXY_SBA_RUNTIME_UNKNOWN",
+}
+RUNTIME_IDLE_PARENT_RELEASE = {"sourceSha": "dc301503b1c38e65d09d11bae07d33f5b78be64e", "applicationVersion": "1.1.0"}
+RUNTIME_IDLE_ACTIVE_RELEASE = {"sourceSha": "957279ae0c34bd722c29fa3c93ec95c697a6e20d", "applicationVersion": "1.0.37"}
 
 # 此操作只恢复已核实的这一份失败回执，不是通用的部分发布接管入口。
 GITHUB_REPAIR_ID = "continue-github-initial-deployment"

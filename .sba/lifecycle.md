@@ -37,7 +37,9 @@ databaseId、databaseName、bucketName、refreshTarget、pagesOrigin、workerOri
 
 ## 受限恢复
 
-当前 `manifest.json` 只声明上述五个动作，未开放 `repair`。保留的历史恢复代码不是通用重试。
+云套件 `1.1.1` 另声明 `continue-runtime-idle-update`，仅接续 `1.1.0` 构建阶段失败的
+SpringBok run `51481831507`。构建前和写入前均须确认父回执、刷新队列、两端 `1.0.37`
+版本、空闲 writer 和七份产物；随后从 `1.0.37` 走正常备份、迁移与升级流程。此入口不是通用重试。
 各入口仅接受其声明绑定的准确父任务、版本、请求/结果摘要、资源身份、control 字节/ETag 与阶段对象。
 执行前必须重新核查现场，
 任何漂移都停止；不得复用历史批准、删除控制键、重放初始化或把 UNKNOWN 改写为成功。

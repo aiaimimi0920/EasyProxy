@@ -102,8 +102,9 @@ def build_runtime(root: Path, repository: str, sha: str, tools: LinuxTools, outp
     output.mkdir(mode=0o700, parents=True)
     env = tool_environment(tools, output)
     binary = output / "easy-proxy"
+    # sing-box 1.12.25 links x/net/http2.Transport.connPool, absent from the Go 1.27 wrapper.
     _run([str(tools.go), "-C", str(root / "service/base"), "build", "-trimpath", "-buildvcs=false",
-          "-tags", "with_utls with_quic with_grpc with_wireguard with_gvisor", "-o", str(binary), "./cmd/easy_proxies"],
+          "-tags", "with_utls with_quic with_grpc with_wireguard with_gvisor http2legacy", "-o", str(binary), "./cmd/easy_proxies"],
          output, env, "audit-runtime-build", timeout=600)
     inspect_checkout(root, repository, sha)
     result = BuiltRuntime(binary, repository, sha, hashlib.sha256(binary.read_bytes()).hexdigest())

@@ -35,6 +35,7 @@ from generation_config_idle_repair import assert_generation_config_idle
 from repair_context import WRITER_IDLE_REPAIR_ID, WRITER_IDLE_ACTIVE_RELEASE
 from repair_context import AUDIT_TIMEOUT_REPAIR_ID, AUDIT_TIMEOUT_ACTIVE_RELEASE
 from repair_context import GENERATION_CONFIG_IDLE_REPAIR_ID, GENERATION_CONFIG_IDLE_ACTIVE_RELEASE
+from repair_context import RUNTIME_IDLE_CONTEXT, RUNTIME_IDLE_ACTIVE_RELEASE
 
 
 def execute(request: ApplicationRequest, root: Path, output: Path, *, environment) -> dict:
@@ -72,18 +73,22 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     if audit_timeout_recovery:
         with phase("WRITER"):
             assert_audit_timeout_baseline(request, root, values)
-    generation_config_idle = request.action == "repair" and request.context.get("repairId") == GENERATION_CONFIG_IDLE_REPAIR_ID
-    if generation_config_idle:
+    idle_release = None
+    if request.action == "repair":
+        idle_release = {GENERATION_CONFIG_IDLE_REPAIR_ID: GENERATION_CONFIG_IDLE_ACTIVE_RELEASE,
+                        RUNTIME_IDLE_CONTEXT["repairId"]: RUNTIME_IDLE_ACTIVE_RELEASE}.get(request.context.get("repairId"))
+    if idle_release:
         with phase("WRITER"):
             assert_generation_config_idle(request, values)
     promotion_recovery = request.action == "repair" and request.context.get("repairId") in (PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID)
-    source_release = GENERATION_CONFIG_IDLE_ACTIVE_RELEASE if generation_config_idle else AUDIT_TIMEOUT_ACTIVE_RELEASE if audit_timeout_recovery else WRITER_IDLE_ACTIVE_RELEASE if writer_idle else MIGRATION_ACTIVE_RELEASE if promotion_recovery else request.previous
+    source_release = idle_release or (AUDIT_TIMEOUT_ACTIVE_RELEASE if audit_timeout_recovery else WRITER_IDLE_ACTIVE_RELEASE if writer_idle else MIGRATION_ACTIVE_RELEASE if promotion_recovery else request.previous)
     previous_inputs = None
     registered = []
-    if request.action == "update" or promotion_recovery or writer_idle or audit_timeout_recovery or generation_config_idle:
+    update_inputs = request.action == "update" or writer_idle or audit_timeout_recovery or idle_release is not None
+    if update_inputs or promotion_recovery:
         with phase("GENERATION_BASELINE"):
             previous_inputs = load_previous_inputs(request.config, source_release, values)
-    if request.action == "update" or writer_idle or audit_timeout_recovery or generation_config_idle:
+    if update_inputs:
         with phase("GENERATION_REGISTRY"):
             registered = load_registered_subscriptions(request.config, values)
     with phase("TOOLS"):
@@ -103,7 +108,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
             return preview_suite(request, root, tools, image, sealer, bodies, output / "publish", credentials=values)
     migration = None
     migration_recovery = request.action == "repair" and request.context.get("repairId") in (MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID)
-    if request.action == "update" or migration_recovery or writer_idle or audit_timeout_recovery or generation_config_idle:
+    if update_inputs or migration_recovery:
         with phase("MIGRATION"):
             executable = build_cli(root, request.config.repository, request.source_sha, tools, output / "cli")
             migration = prepare_migration(request.config, request.candidate, root, tools, executable, output / "migration")
@@ -114,8 +119,8 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         deployment = replace(request, action="update", previous=dict(WRITER_IDLE_ACTIVE_RELEASE), context=None)
     if audit_timeout_recovery:
         deployment = replace(request, action="update", previous=dict(AUDIT_TIMEOUT_ACTIVE_RELEASE), context=None)
-    if generation_config_idle:
-        deployment = replace(request, action="update", previous=dict(GENERATION_CONFIG_IDLE_ACTIVE_RELEASE), context=None)
+    if idle_release:
+        deployment = replace(request, action="update", previous=dict(idle_release), context=None)
     recovery = {"recovery_request": request} if request.action == "repair" and request.context.get("repairId") in (GITHUB_REPAIR_ID, PAGES_REPAIR_ID, ASSETS_REPAIR_ID, GENERATION_REPAIR_ID, PAGES_DIAGNOSTIC_REPAIR_ID, GENERATION_OUTPUTS_REPAIR_ID, PAGES_ASSET_PROTOCOL_REPAIR_ID, FRESH_DOMAIN_REPAIR_ID, MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID, AUDIT_TIMEOUT_REPAIR_ID) else {}
     if fresh_pristine:
         # 长时间本地构建后、首次写入前重核全部空现场；不使用旧 writer 恢复路径。
@@ -127,7 +132,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     if audit_timeout_recovery:
         with phase("WRITER"):
             assert_audit_timeout_baseline(request, root, values)
-    if generation_config_idle:
+    if idle_release:
         with phase("WRITER"):
             assert_generation_config_idle(request, values)
     with phase("PUBLISH"):
@@ -135,7 +140,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
                               credentials=values, migration_settings=migration, **recovery)
     if request.action == "repair":
         expected = {"suite-published": True, "service-ready": True}
-        if migration_recovery or writer_idle or audit_timeout_recovery or generation_config_idle:
+        if migration_recovery or update_inputs:
             expected.update({"backup-created": True, "data-preserved": True})
         require(result == {"checks": expected})
         return {"checks": dict.fromkeys(("repair-completed", "data-preserved", "unchanged-resources-verified", "service-ready"), True)}

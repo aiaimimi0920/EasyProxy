@@ -13,7 +13,7 @@ def test_published_contract_matches_real_entry_actions_and_exact_secret_set():
     manifest = json.loads((root / "manifest.json").read_bytes())
     declaration = json.loads((root / "deployment.json").read_bytes())
     assert manifest["schemaVersion"] == 3 and declaration["schemaVersion"] == 2
-    assert manifest["id"] == APPLICATION_ID and set(manifest["actions"]) == ACTIONS - {"repair"}
+    assert manifest["id"] == APPLICATION_ID and set(manifest["actions"]) == ACTIONS
     assert manifest["runtime"] == {"runner": "ubuntu-24.04", "powershell": "7.6.9", "python": "3.12", "node": "22"}
     assert set(manifest["secrets"]) == SECRETS and len(manifest["secrets"]) == len(SECRETS)
     assert (root / manifest["entrypoint"]).is_file()
@@ -54,11 +54,15 @@ def test_historical_release_advertised_only_exact_generation_config_idle_update_
     assert repair["fromActions"] == ["repair"] and set(repair["secretNames"]) == SECRETS
 
 
-def test_current_release_retires_version_bound_one_time_repairs():
+def test_current_release_only_allows_exact_runtime_idle_update_recovery():
+    from repair_context import RUNTIME_IDLE_CONTEXT
     manifest = json.loads((Path(__file__).parents[1] / "manifest.json").read_bytes())
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.1.1"
     assert manifest["entrypoint"] == "springbok.mjs"
-    assert "repair" not in manifest["actions"] and "repairs" not in manifest
+    repair, = manifest["repairs"]
+    assert repair["id"] == RUNTIME_IDLE_CONTEXT["repairId"]
+    assert repair["fromErrorCodes"] == [RUNTIME_IDLE_CONTEXT["errorCode"]]
+    assert repair["fromActions"] == ["update"] and repair["secretNames"] == manifest["secrets"]
 
 
 def test_declaration_templates_produce_the_exact_seven_resource_application_inventory():
