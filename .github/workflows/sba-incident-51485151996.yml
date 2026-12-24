@@ -1,0 +1,45 @@
+name: SBA incident 51485151996
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    if: github.repository_id == '1222277215' && github.ref == 'refs/heads/main' && github.actor == 'aiaimimi0920' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: easyproxy-main
+    concurrency:
+      group: easyproxy-sba-refresh-easyproxy-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: incident
+          submodules: recursive
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: original
+          submodules: recursive
+          ref: ecf10c1c8f14bc561c186b98b092860f9c4755ab
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check/bin/python" -m pip install -q --require-hashes --only-binary=:all: -r original/.sba/requirements-linux.lock
+      - name: Verify fixed production incident
+        env:
+          EASYPROXY_SBA_ENVIRONMENT: easyproxy-main
+          EASYPROXY_SBA_OWNER: ${{ vars.EASYPROXY_SBA_OWNER }}
+          EASYPROXY_SBA_CONFIG: ${{ vars.EASYPROXY_SBA_CONFIG }}
+          EASYPROXY_R2_ACCESS_KEY_ID: ${{ secrets.EASYPROXY_R2_ACCESS_KEY_ID }}
+          EASYPROXY_R2_SECRET_ACCESS_KEY: ${{ secrets.EASYPROXY_R2_SECRET_ACCESS_KEY }}
+          EASYPROXY_MISUB_ADMIN_PASSWORD: ${{ secrets.EASYPROXY_MISUB_ADMIN_PASSWORD }}
+          EASYPROXY_MANIFEST_TOKEN: ${{ secrets.EASYPROXY_MANIFEST_TOKEN }}
+          EASYPROXY_ECH_TOKEN: ${{ secrets.EASYPROXY_ECH_TOKEN }}
+          RUN_READ: ${{ github.token }}
+        run: '"$RUNNER_TEMP/check/bin/python" -I -B incident/.github/incident_51485151996.py'
