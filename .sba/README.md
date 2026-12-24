@@ -14,6 +14,28 @@
 - [工具链](toolchain.md)：固定依赖、TLS 与测试运行条件。
 - [云端可用池](../docs/cloud-operations.md#cloud-usable-pool)：普通订阅、agg 与 connector 分工。
 
+## 从本机通过 SpringBok 部署
+
+在 EasyProxy 仓库根目录，用 Node.js 22 运行 SpringBok 的离线检查器（示例假设两个仓库同级）：
+
+```sh
+node ../SpringBok/pages/check-example.mjs .
+```
+
+检查器核对 manifest v3、deployment v2、秘密名称和入口文件，不执行应用，也不验证云权限。
+
+获授权使用管理 API 时，在本机从受保护文件读取 `origin`、`ownerId`、`apiKey`，传给 SpringBok 的
+`src/management-client.mjs` 中的 `openManagementClient`。管理密钥只用于控制面，不是 EasyProxy
+应用秘密，不放入 `.sba`、GitHub Actions、命令行参数或日志。以下路径均相对 `/api/v1/admin`：
+
+1. 更新前用 `GET /deployments/services` 定位原实例，再向 `POST /deployments/service-state` 传入
+   `{instanceId, reconcile: false}`。核实仓库、实例、当前任务和 `canUpdate`，不要把实例 ID 当作父任务 ID。
+2. 用 `POST /deployments/plan` 获取计划，保存 `taskId`，审阅固定 SHA、版本、资源和秘密引用。
+   普通更新必须换 SHA 且版本严格递增。
+3. 确认允许执行后，在计划的两分钟有效期内向 `POST /deployments/submit` 仅回传
+   `taskId, draft, plan, expiresAt, confirmation`。响应丢失或状态未知时，先用原 `taskId` 查询
+   `POST /deployments/state`，不要重发提交。
+
 ## 不变的操作边界
 
 - 固定批准源码与 gitlink，构建与状态放在源码外，不使用未提交工作树冒充发布版本。

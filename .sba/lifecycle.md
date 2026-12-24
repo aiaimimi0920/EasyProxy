@@ -37,8 +37,9 @@ databaseId、databaseName、bucketName、refreshTarget、pagesOrigin、workerOri
 
 ## 受限恢复
 
-代码中的 repair 入口不是通用重试。各入口仅接受其声明绑定的准确父任务、版本、
-请求/结果摘要、资源身份、control 字节/ETag 与阶段对象。执行前必须重新核查现场，
+当前 `manifest.json` 只声明上述五个动作，未开放 `repair`。保留的历史恢复代码不是通用重试。
+各入口仅接受其声明绑定的准确父任务、版本、请求/结果摘要、资源身份、control 字节/ETag 与阶段对象。
+执行前必须重新核查现场，
 任何漂移都停止；不得复用历史批准、删除控制键、重放初始化或把 UNKNOWN 改写为成功。
 持锁移交必须先保存不可变证据再进行单次条件写，旧 writer 不凭超时释放。
 具体允许入口和前置以当前 manifest 及对应 repair 实现为准，历史一次性入口不可泛化。
