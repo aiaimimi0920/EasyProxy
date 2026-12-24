@@ -57,13 +57,14 @@ jobs:
       release_tag: ${{ steps.prep.outputs.release_tag }}
       service_digest: ${{ steps.build_service.outputs.digest }}
     concurrency:
-      group: ghcr-publish-${{ github.event_name }}-${{ github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.target || 'both' }}
+      group: ghcr-publish-${{ inputs.release_tag || github.ref_name }}
       cancel-in-progress: false
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Resolve publish inputs
@@ -90,6 +91,7 @@ jobs:
           [[ "${release_tag}" =~ ^(release-|v)[A-Za-z0-9._-]+$ && ${#release_tag} -le 128 ]] || { echo "Invalid release image tag" >&2; exit 1; }
           [[ "${target}" =~ ^(both|easyproxy|ech-workers)$ ]] || exit 1
           [[ "${platforms}" =~ ^linux/amd64(,linux/arm64)?$ ]] || exit 1
+          python3 scripts/verify-release-source.py --tag "${release_tag}" --commit "${GITHUB_SHA}"
 
           echo "owner_lc=${owner_lc}" >> "$GITHUB_OUTPUT"
           echo "target=${target}" >> "$GITHUB_OUTPUT"
@@ -238,7 +240,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The audit helper builds missing images locally. Seed this fresh runner with the published digest.
+      # This runner must validate the published digest, not a local rebuild.
       - name: Pull the published service for runtime validation
         shell: bash
         env:
@@ -259,11 +261,19 @@ jobs:
             throw "EASYPROXY_RUNTIME_CONFIG_YAML_B64 is required for runtime validation."
           }
           $configPath = Join-Path $env:RUNNER_TEMP "easyproxy-runtime-config.yaml"
+          [System.IO.File]::Create($configPath).Dispose()
+          chmod 600 $configPath
+          if ($LASTEXITCODE) { throw 'Cannot secure runtime config' }
           [System.IO.File]::WriteAllText($configPath, [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:EASYPROXY_RUNTIME_CONFIG_YAML_B64)))
           "EASYPROXY_RUNTIME_CONFIG_PATH=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Install runtime audit dependencies
         run: python -m pip install PyYAML requests
+
+      - name: Verify live Manifest profiles before runtime audit
+        env:
+          EASYPROXY_RUNTIME_ENDPOINTS: ${{ secrets.EASYPROXY_RUNTIME_ENDPOINTS }}
+        run: python scripts/check_runtime_manifest.py
 
       - name: Run end-to-end EasyProxy runtime validation
         id: runtime

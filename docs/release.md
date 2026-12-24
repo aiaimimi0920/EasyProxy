@@ -14,6 +14,20 @@
 
 ## Release Checklist
 
+### 分开管理云端、落地端与数据
+
+- 云端以 SpringBok 已验收的 `applicationVersion` 和 R2 active `sourceSha` 为准，不从 Git tag 推断。
+- 原生包记录 Release tag、`release-manifest.json` 的源码提交和校验结果；两个 GHCR 镜像分别记录 tag、索引 digest 和 OCI revision。镜像推送、验收、安装是三件事。
+- 业务数据按已发布的 `runId` 和 `manifestSha256` 追踪。单纯数据变化走原有刷新，不发软件版本。
+
+在有完整历史的 checkout 中，按各自**上一次验收通过**的 40 位提交生成只读计划：
+
+```powershell
+python scripts/release_plan.py --cloud $cloudSha --native $nativeSha --service $serviceSha --worker $workerSha --native-tag $nativeTag --image-tag $imageTag
+```
+
+仅数据变化可加 `--data-changed`，不需要新版本的渠道可省略对应 tag 参数。`channels` 列出需复核的输入，未知路径保守复核全部，缺少基线或非祖先即停止。确认 `sourceSha` 后，按 `dispatchInputs` 分别手动运行指定的 Action；空对象不发包。云端另经 SpringBok 授权。不要为了单渠道发版直接推 tag（会触发两条发布流水线）。明确要求全量发布时可以人工选择两条工作流及 `both`。验收失败不推进相应基线。
+
 Use this checklist before publishing a tag or manually running the GHCR release workflow.
 
 ### Config And Secrets

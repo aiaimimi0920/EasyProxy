@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import random
@@ -16,37 +15,32 @@ import requests
 import yaml
 
 try:
+    from .easyproxy_audit_args import parse_args
     from .easyproxy_audit_state import AuditState
     from .easyproxy_audit_image import inspect_image
     from .easyproxy_audit_lifecycle import AuditContainer
 except ImportError:
+    from easyproxy_audit_args import parse_args
     from easyproxy_audit_state import AuditState
     from easyproxy_audit_image import inspect_image
     from easyproxy_audit_lifecycle import AuditContainer
 
 try:
     from .easyproxy_source_audit_probe import (
-        checkout_proxy_lease,
-        collect_container_networks,
-        collect_direct_probe_candidates,
+        checkout_proxy_lease, collect_container_networks, collect_direct_probe_candidates,
         discover_directly_usable_nodes,
         fetch_nodes_and_source_sync,
         is_retryable_proxy_lease_error,
         management_headers,
         normalize_proxy_url_for_host,
         probe_http_proxy,
-        release_proxy_lease,
-        report_proxy_lease,
-        stop_container,
-        wait_management_ready,
-        wait_scenario_state,
+        release_proxy_lease, report_proxy_lease, stop_container,
+        wait_management_ready, wait_scenario_state,
     )
     from .easyproxy_source_audit_support import (
         REPO_ROOT,
         build_config,
-        ensure_docker,
-        ensure_docker_network,
-        ensure_image,
+        ensure_docker, ensure_docker_network, ensure_image,
         get_free_port,
         get_free_port_range_start,
         load_connectors, load_proxy_uris,
@@ -57,27 +51,20 @@ try:
     )
 except ImportError:
     from easyproxy_source_audit_probe import (
-        checkout_proxy_lease,
-        collect_container_networks,
-        collect_direct_probe_candidates,
+        checkout_proxy_lease, collect_container_networks, collect_direct_probe_candidates,
         discover_directly_usable_nodes,
         fetch_nodes_and_source_sync,
         is_retryable_proxy_lease_error,
         management_headers,
         normalize_proxy_url_for_host,
         probe_http_proxy,
-        release_proxy_lease,
-        report_proxy_lease,
-        stop_container,
-        wait_management_ready,
-        wait_scenario_state,
+        release_proxy_lease, report_proxy_lease, stop_container,
+        wait_management_ready, wait_scenario_state,
     )
     from easyproxy_source_audit_support import (
         REPO_ROOT,
         build_config,
-        ensure_docker,
-        ensure_docker_network,
-        ensure_image,
+        ensure_docker, ensure_docker_network, ensure_image,
         get_free_port,
         get_free_port_range_start,
         load_connectors, load_proxy_uris,
@@ -90,35 +77,6 @@ except ImportError:
 class AuditProbeUnavailable(RuntimeError):
     """Expected probe failure; maintenance uses exit 2 only after finally succeeds."""
 
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run a shared EasyProxy-backed availability audit for subscriptions, proxies, and manifest sources.")
-    parser.add_argument("--audit-id", default=f"audit-{time.strftime('%Y%m%d-%H%M%S')}")
-    parser.add_argument("--image", default="")
-    parser.add_argument("--build-if-missing", action="store_true")
-    parser.add_argument("--expected-image-id", default="")
-    parser.add_argument("--expected-source-sha", default="")
-    parser.add_argument("--config-path", default="")
-    parser.add_argument("--manifest-url", default="")
-    parser.add_argument("--subscription", action="append", default=[])
-    parser.add_argument("--proxy-uri", action="append", default=[])
-    parser.add_argument("--fallback-subscription", action="append", default=[])
-    parser.add_argument("--detour-source-ref", action="append", default=[])
-    parser.add_argument("--require-stable-source-ref", action="append", default=[])
-    parser.add_argument("--output-path", default="")
-    parser.add_argument("--artifact-dir", default="")
-    parser.add_argument("--docker-network-name", default="EasyAiMi")
-    parser.add_argument("--dns-server", action="append", default=[])
-    parser.add_argument("--scenario-timeout-seconds", type=int, default=0)
-    parser.add_argument("--minimum-available-nodes", type=int, default=-1)
-    parser.add_argument("--require-manifest-healthy", action="store_true")
-    parser.add_argument("--require-fallback-active", action="store_true")
-    parser.add_argument("--require-connector-instance-count", type=int, default=0)
-    parser.add_argument("--require-stable-node-proxies", type=int, default=1)
-    parser.add_argument("--keep-artifacts", action="store_true")
-    parser.add_argument("--skip-cleanup", action="store_true")
-    parser.add_argument("--maintenance-state-owner", default="")
-    return parser.parse_args()
 
 def main() -> int:
     args = parse_args()
@@ -203,9 +161,9 @@ def main() -> int:
             "--name",
             container_name,
             "-p",
-            f"{management_port}:29888",
+            f"127.0.0.1:{management_port}:29888",
             "-p",
-            f"{pool_port}:22323",
+            f"127.0.0.1:{pool_port}:22323",
             "--env",
             "EASY_PROXY_RUN_AS_ROOT=1",
         ]
@@ -246,7 +204,9 @@ def main() -> int:
             lifecycle.verify()
             failure_stage = "management-ready"
         base_url = f"http://127.0.0.1:{management_port}"
-        readiness_timeout = min(180, max(1, scenario_timeout))
+        # ECH preferred-IP selection may take five minutes before the API starts.
+        readiness_timeout = min(360 if args.sources_stdin and (args.manifest_url or connectors) else 180,
+                                max(1, scenario_timeout))
         wait_management_ready(
             base_url,
             readiness_timeout,
@@ -487,9 +447,12 @@ def main() -> int:
         payload["node_probe_ns"] = node_probe_ns
         failure_stage = "summary-write"
         write_json_file(summary_path, payload)
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if not args.sources_stdin:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
+        if args.sources_stdin:
+            print(f"runtime stage: {failure_stage}", file=sys.stderr)
         expected_negative = owned_state is not None and isinstance(exc, AuditProbeUnavailable)
         debug_payload = {
             "audit_id": args.audit_id,
@@ -546,13 +509,11 @@ def main() -> int:
                 stop_container(container_name)
         finally:
             config_path.unlink(missing_ok=True)
-        if not args.keep_artifacts:
-            # The secret-bearing config is always removed; other diagnostics may remain.
-            pass
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:  # pragma: no cover - CLI failure path
-        print(str(exc), file=sys.stderr)
+        print(f"private runtime audit failed: {type(exc).__name__}" if "--sources-stdin" in sys.argv else str(exc),
+              file=sys.stderr)
         raise SystemExit(1)

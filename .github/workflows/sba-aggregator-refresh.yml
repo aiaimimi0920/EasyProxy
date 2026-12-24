@@ -18,7 +18,9 @@ jobs:
         environment: ${{ fromJSON(vars.EASYPROXY_SBA_REFRESH_REGISTRY || '{"environments":[]}').environments }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    environment: ${{ matrix.environment }}
+    environment:
+      name: ${{ matrix.environment }}
+      deployment: false
     concurrency:
       group: easyproxy-sba-refresh-${{ matrix.environment }}
       cancel-in-progress: false

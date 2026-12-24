@@ -242,6 +242,18 @@ def test_selector_prepares_r2_committed_source_not_default_branch_or_env_sha(ref
     assert len(store.writes) == 2 and state(store)["writer"] is None and record["storeClosed"]
 
 
+def test_only_pinned_121_can_cross_deployment_tracking_transition():
+    current = (Path(__file__).resolve().parents[2] / WORKFLOW).read_bytes()
+    old = current.replace(b"    environment:\n      name: ${{ matrix.environment }}\n      deployment: false\n",
+                          b"    environment: ${{ matrix.environment }}\n")
+    release = {"sourceSha": "d592a027868abcac8bf771cc3162dec4e44519cf", "applicationVersion": "1.2.1"}
+    match = refresh_select.compatible_workflow
+    assert old != current and match(release, old, current) and match(NEW, current, current)
+    assert not match(NEW, old, current) and not match(release, current, old)
+    assert not match(release, old + b" ", current)
+    assert not match(release, old, current.replace(b"contents: read", b"contents: write"))
+
+
 def test_manifest_version_is_from_prepared_approved_source(tmp_path):
     (tmp_path / ".sba").mkdir()
     path = tmp_path / ".sba/manifest.json"

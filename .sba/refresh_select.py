@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,16 @@ from diagnostics import phase, safe_error_code
 from refresh_context import context, credentials, manifest_release, require
 from sources import materialize_workspace
 from suite_config import WORKFLOW
+
+
+def compatible_workflow(release: dict, approved: bytes, dispatcher: bytes) -> bool:
+    if approved == dispatcher:
+        return True
+    # One-way transition for the already committed 1.2.1. Pin both complete
+    # files: no whitespace normalization or arbitrary YAML edits are allowed.
+    return (release == {"sourceSha": "d592a027868abcac8bf771cc3162dec4e44519cf", "applicationVersion": "1.2.1"}
+            and hashlib.sha256(approved).hexdigest() == "e06dec42cffa14df5a78204ead88a7a5f8844db247be5a7c3843d750f21e1a4c"
+            and hashlib.sha256(dispatcher).hexdigest() == "4f88207557ed258e33db8ba83158add4966b79c10d69a02c93a438143e74c88b")
 
 
 def select_source(dispatch: Path, output: Path, *, environment) -> dict:
@@ -30,7 +41,7 @@ def select_source(dispatch: Path, output: Path, *, environment) -> dict:
         materialize_workspace(root, config.repository, release["sourceSha"], cache_root=dispatch)
         require(manifest_release(root, release["sourceSha"]) == release)
         # A changed scheduler must not silently execute an older, incompatible protocol.
-        require((root / WORKFLOW).read_bytes() == (dispatch / WORKFLOW).read_bytes())
+        require(compatible_workflow(release, (root / WORKFLOW).read_bytes(), (dispatch / WORKFLOW).read_bytes()))
         require(owner.current_release() == release)
         result = {"schemaVersion": 1, "configuration": config.configuration(), "environment": config.environment,
                   "release": release}

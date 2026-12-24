@@ -47,7 +47,6 @@ function Invoke-Audit {
         (Join-Path $repoRoot "scripts\easyproxy_source_audit.py"),
         "--audit-id", ("{0}-{1}" -f $ValidationId, $ScenarioName),
         "--image", $effectiveImage,
-        "--build-if-missing",
         "--output-path", $summaryPath,
         "--artifact-dir", $scenarioDir,
         "--scenario-timeout-seconds", $ScenarioTimeoutSeconds,
@@ -55,15 +54,7 @@ function Invoke-Audit {
         "--require-stable-node-proxies", $RequireStableNodeProxies
     )
 
-    foreach ($sub in @($Subscriptions | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
-        $args += @("--subscription", $sub)
-    }
-    foreach ($uri in @($ProxyUris | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
-        $args += @("--proxy-uri", $uri)
-    }
-    foreach ($sub in @($FallbackSubscriptions | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
-        $args += @("--fallback-subscription", $sub)
-    }
+    if ([string]::IsNullOrWhiteSpace($Image)) { $args += '--build-if-missing' }
     foreach ($sourceRef in @($DetourSourceRefs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
         $args += @("--detour-source-ref", $sourceRef)
     }
@@ -72,9 +63,6 @@ function Invoke-Audit {
     }
     foreach ($dnsServer in @($DnsServers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
         $args += @("--dns-server", $dnsServer)
-    }
-    if (-not [string]::IsNullOrWhiteSpace($ManifestUrl)) {
-        $args += @("--manifest-url", $ManifestUrl)
     }
     if ($RequireManifestHealthy) {
         $args += "--require-manifest-healthy"
@@ -98,7 +86,14 @@ function Invoke-Audit {
     try {
         [Environment]::SetEnvironmentVariable('EASYPROXY_AUDIT_MANIFEST_TOKEN', $ManifestToken, 'Process')
         [Environment]::SetEnvironmentVariable('EASYPROXY_AUDIT_CONNECTORS_JSON', $ConnectorsJson, 'Process')
-        & python @args | Out-Null
+        # Node URIs and subscription paths may be credentials. Never pass them via argv.
+        $privateSources = @{
+            subscriptions = @($Subscriptions)
+            proxy_uri = @($ProxyUris)
+            fallback_subscription = @($FallbackSubscriptions)
+            manifest_url = $ManifestUrl
+        } | ConvertTo-Json -Depth 4 -Compress
+        $privateSources | python @args --sources-stdin | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "runtime audit failed for $ScenarioName"
         }

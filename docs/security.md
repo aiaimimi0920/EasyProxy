@@ -75,6 +75,14 @@ when enabled, reads the runtime-only secret
 `EASYPROXY_RUNTIME_CONFIG_YAML_B64`; this value is not a topology document and
 must not be committed.
 
+For an endpoint migration, `EASYPROXY_RUNTIME_ENDPOINTS` is an optional
+repository Actions secret: a JSON object with exactly `manifest`, `worker`
+and `subscription` HTTPS URLs. Only use verified destinations under the
+operator's control; they receive the existing runtime credentials. No tokens,
+userinfo, query strings, or dispatch overrides. The subscription is also used
+for the offline-Manifest fallback test. Both Manifest profiles must pass a
+non-redirecting authenticated preflight. Only sanitized summaries are uploaded.
+
 #### Cloudflare deployment
 
 The Cloudflare deploy, backup, and restore workflows materialize a topology,

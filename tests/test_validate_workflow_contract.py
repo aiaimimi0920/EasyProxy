@@ -31,6 +31,16 @@ class ValidateWorkflowContractTests(unittest.TestCase):
         cls.publish_ghcr_workflow = PUBLISH_GHCR_WORKFLOW.read_text(encoding="utf-8")
         cls.root_test_requirements = ROOT_TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
 
+    def test_refresh_keeps_environment_and_lock_without_deployments(self):
+        for component, job in (("aggregator", "refresh"), ("guest", "refresh-guest")):
+            path = WORKFLOW.with_name(f"sba-{component}-refresh.yml")
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            task = wf["jobs"][job]
+            self.assertEqual(task["environment"], {"name": "${{ matrix.environment }}", "deployment": False})
+            self.assertEqual(task["concurrency"], {"group": "easyproxy-sba-refresh-${{ matrix.environment }}",
+                                                   "cancel-in-progress": False})
+            self.assertIn("EASYPROXY_SBA_REFRESH_REGISTRY", task["strategy"]["matrix"]["environment"])
+
     def test_root_ci_checks_go_format_and_vet(self):
         self.assertIn("uses: ./.github/workflows/reusable-validate.yml", self.workflow)
         self.assertIn("python scripts/check-go-format.py", self.reusable_workflow)

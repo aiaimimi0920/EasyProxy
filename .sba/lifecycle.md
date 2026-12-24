@@ -69,6 +69,9 @@ control 删除后已无远端 writer，特殊终态的 UNKNOWN 依赖平台原�
 `sba-aggregator-refresh.yml` 从公开仓库变量 `EASYPROXY_SBA_REFRESH_REGISTRY` 读取最多
 32 个 production environment；索引没有秘密或批准版本。default branch 只准备 bootstrap，
 实际源码取各实例 R2 的 active SHA，核 manifest/workflow，再与升级共用持久 writer。
+两种周期刷新保留 Environment、分支限制和并发锁，使用 `deployment: false`，只留 Actions 记录。
+对已上线的 `1.2.1` 仅允许 `refresh_select.py` 锁定的旧提交和新旧工作流摘要对；
+其他版本仍逐字节匹配。最后一个旧实例升级后移除这条例外。
 实例刷新只有七个必需 secrets，不取得 GitHub 管理 token、Cloudflare token、Cookie secret
 或备份口令；preview marker 在读取任何 secrets 前拒绝。
 
