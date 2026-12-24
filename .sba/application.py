@@ -53,6 +53,10 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         return {"checks": verified["checks"]}
     with phase("CREDENTIALS"):
         values = request.credentials(environment)
+    if request.action == "recover":
+        from terminal_confirmation import confirm_update
+        with phase("VERIFY"):
+            return {"checks": confirm_update(request, values, root)}
     edge_inputs = {}
     if request.action in ("deploy", "update") and "EP_PREPARED_SHA256" in environment:
         from prepared_edge import read_prepared

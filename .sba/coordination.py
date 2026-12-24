@@ -320,7 +320,8 @@ class S3Store:
         return self._get(STATE_KEY)
 
     def read_stage(self, operation_id: str, stage: str) -> bytes | None:
-        _require(_matches(NONCE, operation_id) and stage in ("business-result", "aggregator-audit-result"), "STAGE")
+        _require(_matches(NONCE, operation_id) and stage in ("business-result", "aggregator-audit-result",
+                 "deployment-result", "confirmation-owner", "confirmation-closed"), "STAGE")
         result = self._get(f"_sba/operations/{operation_id}/{stage}.json")
         if result is None:
             return None

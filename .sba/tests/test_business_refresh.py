@@ -192,6 +192,55 @@ def test_reaped_executor_may_only_confirm_its_own_exact_committed_revision(monke
     assert len(wire["saves"]) == 1 and len(p.owner.store.writes) == 4
 
 
+def test_terminal_confirmation_is_scoped_and_never_replays(monkeypatch, wire):
+    import terminal_confirmation as tc
+    from request import confirmation_context, RequestError
+
+    p = prepare(monkeypatch, wire)
+    p.sync()
+    p.credentials["EASYPROXY_BACKUP_PASSPHRASE"] = "deployment-only"
+    p.config.repository = IDENTITY["repository"]
+    p.config.platform_inventory = [{"key": "target-" + str(i)} for i in range(7)]
+    p.owner.commit_verified(p.permit, CHECKS["deploy"], before_commit=lambda state:
+        p.session.save(p.permit, p.audit, receipt=lambda proof: "a" * 64))
+    monkeypatch.setattr(tc, "inspect_checkout", lambda *_: None)
+    control, run = p.owner.store, p.permit.operation_id
+    stage = lambda name: control.read_stage(run, name)
+    original = p.owner._read()
+    parent, child = "dc-" + "b" * 32, "dc-" + "c" * 32
+    state_hash = tc.fingerprint(original[0])
+    attestation = tc.signed(parent, p.config, OLD, state_hash, stage("business-result"), p.credentials)
+    control.create_stage(run, "deployment-result", attestation)
+    stable = p.objects.get(tc.STABLE)
+    inventory = tc.fingerprint(p.config.platform_inventory)
+    lock = tc.fingerprint([state_hash, original[1], tc.digest(stable.body), stable.etag, tc.digest(attestation), inventory])
+    context = dict(mode="recover", instanceId="dc-" + "d" * 32, parentTaskId=parent, parentRunId=123,
+        inventoryDigest=inventory, lockDigest=lock, stage="rebind-and-refresh", completed=[], requestDigest="c"*64,
+        resultDigest="d"*64, journalDigest="e"*64, evidenceDigest="f"*64,
+        versions=[dict(key=item["key"], versionDigest=tc.fingerprint([lock,item])) for item in p.config.platform_inventory])
+    req = SimpleNamespace(context=context, action="recover", task_id=child, candidate=OLD, config=p.config,
+                          source_sha=OLD["sourceSha"])
+    def confirm():
+        return tc.reconcile(req, p.credentials, ROOT, p.owner, p.objects, p.public)
+    confirmation_context({"context": context, "taskId": child}, p.config)
+    for change in [dict(mode="resume"), dict(stage="other"), dict(completed=["unknown"]), dict(parentTaskId=child)]:
+        with pytest.raises(RequestError):
+            confirmation_context({"context": {**context, **change}, "taskId": child}, p.config)
+    with pytest.raises(ArtifactError):
+        confirm()
+    control.create_stage(run, "confirmation-owner", _encode({"writer": child, "context": tc.fingerprint(context)}))
+    for change in [dict(lockDigest="0"*64), dict(parentTaskId=child), dict(evidenceDigest="1"*64)]:
+        req.context = {**context, **change}
+        with pytest.raises(ArtifactError):
+            confirm()
+    req.context = context
+    writes = list(p.objects.writes)
+    assert confirm()["recover-completed"] and stage("confirmation-closed") == stage("confirmation-owner")
+    with pytest.raises(ArtifactError):
+        confirm()
+    assert p.owner._read() == original and writes == p.objects.writes and len(wire["saves"]) == 1
+
+
 def test_scheduled_upgrade_from_legacy_then_no_new_writer_on_hit(monkeypatch, wire, tmp_path):
     import refresh
     from coordination import Coordinator

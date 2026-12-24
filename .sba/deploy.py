@@ -220,6 +220,9 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
                     def receipt(proof):
                         return seal(request, result_nonce, proof, state_digest)
                     business.save(permit, audit, receipt=receipt if result_nonce else None)
+                    if request.action == "update" and result_nonce:
+                        from terminal_confirmation import attest
+                        attest(owner, permit, request, credentials, state_digest)
 
                 owner.commit_verified(permit, checks, reconcile=True, before_commit=checkpoint)
             else:
