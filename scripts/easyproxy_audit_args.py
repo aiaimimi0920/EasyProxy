@@ -49,3 +49,11 @@ def load_private_sources(args, values):
     for name, target in fields.items():
         setattr(args, target, values[name])
     args.manifest_url = values["manifest_url"]
+
+
+def private_probe_progress(nodes, stable, pool, best, lease, missing):
+    # Only locally computed counters and booleans, never upstream error text.
+    print('Runtime probes: nodes=%d stable=%d pool=%d best=%d lease=%d attempts=%d missing_refs=%d checkout_errors=%d' % (
+        len(nodes), len(stable), bool(pool['ok']), bool(best['ok']), bool(lease['ok']),
+        len(lease['attempts']), len(missing), sum(not a.get('lease_id') for a in lease['attempts'])),
+        file=sys.stderr, flush=True)

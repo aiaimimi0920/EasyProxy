@@ -45,6 +45,22 @@ def test_reject_unsafe_locations(url):
         check.runtime_inputs(CONFIG, json.dumps({**ENDPOINTS, 'worker': url}))
 
 
+def test_migrated_detours_are_explicit_not_inferred():
+    for refs in ([], ['manifest:example']):
+        actual = check.runtime_inputs(CONFIG, json.dumps({**ENDPOINTS, 'detour_source_refs': refs}))
+        assert actual['pool']['detour_source_refs'] == refs
+    for bad in (None, '--help', [4], ['--help']):
+        with pytest.raises(check.InvalidManifest):
+            check.runtime_inputs(CONFIG, json.dumps({**ENDPOINTS, 'detour_source_refs': bad}))
+
+
+def test_probe_progress_does_not_include_node_details(capsys):
+    result = {'ok': True, 'attempts': [{'lease_id': '', 'error': 'secret'}, {'lease_id': 'secret'}]}
+    easyproxy_audit_args.private_probe_progress(['secret'], [], result, result, result, ['secret'])
+    message = capsys.readouterr().err
+    assert 'secret' not in message and 'lease=1 attempts=2 missing_refs=1 checkout_errors=1' in message
+
+
 @pytest.mark.parametrize('status', [302, 401, 200, None])
 def test_manifest_failure_never_echoes_remote_data(status):
     response = Mock(status_code=status)

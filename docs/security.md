@@ -76,8 +76,10 @@ when enabled, reads the runtime-only secret
 must not be committed.
 
 For an endpoint migration, `EASYPROXY_RUNTIME_ENDPOINTS` is an optional
-repository Actions secret: a JSON object with exactly `manifest`, `worker`
-and `subscription` HTTPS URLs. Only use verified destinations under the
+repository Actions secret: a JSON object with `manifest`, `worker`
+and `subscription` HTTPS URLs. Optional `detour_source_refs` must match the
+new installation's routing requirements. Omit to retain existing refs; use
+`[]` only for a verified installation without detours. Only use verified destinations under the
 operator's control; they receive the existing runtime credentials. No tokens,
 userinfo, query strings, or dispatch overrides. The subscription is also used
 for the offline-Manifest fallback test. Both Manifest profiles must pass a

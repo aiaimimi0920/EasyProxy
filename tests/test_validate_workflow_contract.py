@@ -112,7 +112,8 @@ class ValidateWorkflowContractTests(unittest.TestCase):
         self.assertEqual(len({b["cache-from"] for b in builds}), 2)
         for build in builds:
             self.assertIn("scope=", build["cache-from"])
-            self.assertEqual(build["cache-to"], build["cache-from"] + ",mode=max")
+            self.assertEqual(build["cache-to"], build["cache-from"] + ",mode=max,ignore-error=true")
+            self.assertIs(build["push"], True)
 
     def test_each_wrangler_action_receives_the_cloudflare_token_input(self):
         action = "uses: cloudflare/wrangler-action@v3"
@@ -187,6 +188,18 @@ class ValidateWorkflowContractTests(unittest.TestCase):
             paths = [line.strip() for line in upload.splitlines() if line.strip().startswith("path:")]
             self.assertEqual(paths, [f"path: tmp/{root}/{validation_id}/{report}"])
             self.assertIn("if-no-files-found: error", upload)
+
+    def test_digest_recheck_cannot_push_or_substitute_another_image(self):
+        workflow = yaml.safe_load(self.publish_ghcr_workflow)
+        self.assertIn('verify-service', workflow['on']['workflow_dispatch']['inputs']['target']['options'])
+        self.assertEqual(workflow['jobs']['publish']['if'], "inputs.target != 'verify-service'")
+        job = workflow['jobs']['runtime-e2e']
+        self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'read'})
+        self.assertIn("needs.preflight.result == 'success'", job['if'])
+        self.assertIn("needs.publish.result == 'skipped'", job['if'])
+        step = next(s for s in job['steps'] if s['name'].startswith('Pull the published service'))['run']
+        for guard in ('refs/heads/${DEFAULT_BRANCH}', '^sha256:[a-f0-9]{64}$', 'Service tag digest mismatch'):
+            self.assertLess(step.index(guard), step.index('docker pull'))
 
     def test_misub_resources_use_strict_lifecycle_cli(self):
         script = "scripts/resolve-misub-resources.sh"

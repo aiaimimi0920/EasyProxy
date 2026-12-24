@@ -19,6 +19,11 @@ env:
           - both
           - easyproxy
           - ech-workers
+          - verify-service
+      verify_digest:
+        description: Existing service index digest (verify-service only; no builds or pushes)
+        required: false
+        type: string
       release_tag:
         description: Optional image tag override for manual runs
         required: false
@@ -46,6 +51,7 @@ jobs:
 
   publish:
     name: Build and publish GHCR images
+    if: inputs.target != 'verify-service'
     runs-on: ubuntu-latest
     needs: preflight
     permissions:
@@ -74,8 +80,10 @@ jobs:
           INPUT_TARGET: ${{ inputs.target }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_PLATFORMS: ${{ inputs.platforms }}
+          VERIFY_DIGEST: ${{ inputs.verify_digest }}
         run: |
           set -euo pipefail
+          [[ -z "$VERIFY_DIGEST" ]] || { echo 'verify_digest is only valid for verify-service' >&2; exit 1; }
 
           owner_lc="${GITHUB_REPOSITORY_OWNER,,}"
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
@@ -138,7 +146,7 @@ jobs:
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=easyproxy-service
-          cache-to: type=gha,scope=easyproxy-service,mode=max
+          cache-to: type=gha,scope=easyproxy-service,mode=max,ignore-error=true
 
       - name: Pull EasyProxy service image for smoke
         if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'easyproxy'
@@ -177,7 +185,7 @@ jobs:
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=ech-workers
-          cache-to: type=gha,scope=ech-workers,mode=max
+          cache-to: type=gha,scope=ech-workers,mode=max,ignore-error=true
 
       - name: Pull ech-workers image for smoke
         if: steps.prep.outputs.target == 'both' || steps.prep.outputs.target == 'ech-workers'
@@ -218,8 +226,13 @@ jobs:
     permissions:
       contents: read
       packages: read
-    needs: publish
-    if: ${{ needs.publish.result == 'success' && (needs.publish.outputs.target == 'both' || needs.publish.outputs.target == 'easyproxy') }}
+    needs: [preflight, publish]
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' &&
+      ((needs.publish.result == 'success' && (needs.publish.outputs.target == 'both' || needs.publish.outputs.target == 'easyproxy')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.target == 'verify-service' && needs.publish.result == 'skipped')) }}
+    env:
+      RELEASE_TAG: ${{ needs.publish.outputs.release_tag || inputs.release_tag }}
 
     steps:
       - name: Checkout repository
@@ -244,13 +257,25 @@ jobs:
       - name: Pull the published service for runtime validation
         shell: bash
         env:
-          SERVICE_IMAGE: ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service
           SERVICE_DIGEST: ${{ needs.publish.outputs.service_digest }}
-          RELEASE_TAG: ${{ needs.publish.outputs.release_tag }}
+          VERIFY_DIGEST: ${{ inputs.verify_digest }}
+          TARGET: ${{ inputs.target }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          SERVICE_IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/easy-proxy-monorepo-service"
+          if [[ "$TARGET" == verify-service ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/${DEFAULT_BRANCH}" ]]
+            SERVICE_DIGEST="$VERIFY_DIGEST"
+          fi
+          [[ "$SERVICE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$RELEASE_TAG" =~ ^(release-|v)[A-Za-z0-9._-]+$ && ${#RELEASE_TAG} -le 128 ]]
+          actual=$(docker buildx imagetools inspect "${SERVICE_IMAGE}:${RELEASE_TAG}" --raw | sha256sum)
+          [[ "sha256:${actual%% *}" == "$SERVICE_DIGEST" ]] || { echo 'Service tag digest mismatch' >&2; exit 1; }
           docker pull "${SERVICE_IMAGE}@${SERVICE_DIGEST}"
           docker tag "${SERVICE_IMAGE}@${SERVICE_DIGEST}" "${SERVICE_IMAGE}:${RELEASE_TAG}"
+          echo "VALIDATED_SERVICE=${SERVICE_IMAGE}:${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "Service index: ${SERVICE_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Materialize runtime config for validation
         shell: pwsh
@@ -282,7 +307,7 @@ jobs:
           .\deploy\service\base\scripts\validate-easy-proxy-runtime.ps1 `
             -ValidationId "runtime-${{ github.run_id }}-${{ github.run_attempt }}" `
             -ConfigPath $env:EASYPROXY_RUNTIME_CONFIG_PATH `
-            -Image "ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service:${{ needs.publish.outputs.release_tag }}" `
+            -Image $env:VALIDATED_SERVICE `
             -KeepArtifacts
 
       - name: Run Local Server device Profile validation
@@ -291,7 +316,7 @@ jobs:
         shell: pwsh
         run: |
           ./deploy/service/base/scripts/validate-local-server-device-profiles.ps1 `
-            -Image "ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service:${{ needs.publish.outputs.release_tag }}" `
+            -Image $env:VALIDATED_SERVICE `
             -ValidationId "local-server-${{ github.run_id }}-${{ github.run_attempt }}" `
             -KeepArtifacts
 
@@ -300,7 +325,7 @@ jobs:
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: easyproxy-runtime-validation-${{ needs.publish.outputs.release_tag }}
+          name: easyproxy-runtime-validation-${{ env.RELEASE_TAG }}
           path: tmp/easy-proxy-runtime-validation/runtime-${{ github.run_id }}-${{ github.run_attempt }}/summary.json
           if-no-files-found: error
 
@@ -308,7 +333,7 @@ jobs:
         if: ${{ !cancelled() && steps.profiles.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: easyproxy-local-server-validation-${{ needs.publish.outputs.release_tag }}
+          name: easyproxy-local-server-validation-${{ env.RELEASE_TAG }}
           path: tmp/local-server-device-profile-validation/local-server-${{ github.run_id }}-${{ github.run_attempt }}/evidence.json
           if-no-files-found: error
 
@@ -318,7 +343,7 @@ jobs:
           {
             echo "## End-to-end EasyProxy runtime validation completed"
             echo
-            echo "- validated image: \`ghcr.io/${{ needs.publish.outputs.owner_lc }}/easy-proxy-monorepo-service:${{ needs.publish.outputs.release_tag }}\`"
+            echo "- validated image: \`${VALIDATED_SERVICE}\`"
             echo "- config source: \`EASYPROXY_RUNTIME_CONFIG_YAML_B64\`"
             echo "- scenarios: \`local-subscription, local-direct-proxy, manifest-subscription, fallback-subscription, local-connector, manifest-connector\`"
             echo "- Local Server: \`device Profiles, protocol parity, credential rotation, embedded assets, cleanup invariants\`"

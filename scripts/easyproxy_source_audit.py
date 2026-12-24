@@ -15,12 +15,12 @@ import requests
 import yaml
 
 try:
-    from .easyproxy_audit_args import parse_args
+    from .easyproxy_audit_args import parse_args, private_probe_progress
     from .easyproxy_audit_state import AuditState
     from .easyproxy_audit_image import inspect_image
     from .easyproxy_audit_lifecycle import AuditContainer
 except ImportError:
-    from easyproxy_audit_args import parse_args
+    from easyproxy_audit_args import parse_args, private_probe_progress
     from easyproxy_audit_state import AuditState
     from easyproxy_audit_image import inspect_image
     from easyproxy_audit_lifecycle import AuditContainer
@@ -370,6 +370,8 @@ def main() -> int:
                         except Exception:
                             pass
 
+            if args.sources_stdin:
+                private_probe_progress(all_nodes, stable_uris, last_pool_probe, best_proxy_probe, compat_probe, missing_stable_source_refs)
             if (
                 compat_probe["ok"]
                 and len(stable_uris) >= minimum_available_nodes

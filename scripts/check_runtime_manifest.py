@@ -18,14 +18,20 @@ def runtime_inputs(config, endpoints):
     # Replace locations as a set, without copying production credentials or
     # exposing a workflow_dispatch URL parameter to the authenticated probe.
     urls = json.loads(endpoints)
-    if not isinstance(urls, dict) or set(urls) != {'manifest', 'subscription', 'worker'}:
+    if not isinstance(urls, dict):
         raise InvalidManifest('RUNTIME_ENDPOINTS')
+    original = (config.get('pool') or {}).get('detour_source_refs') or []
+    refs = urls.pop('detour_source_refs', original)
+    if (set(urls) != {'manifest', 'subscription', 'worker'} or not isinstance(refs, list)
+            or not all(isinstance(ref, str) and ref.strip() and not ref.startswith('-') for ref in refs)):
+        raise InvalidManifest('RUNTIME_ENDPOINTS')
+    print(f'Runtime detour references: legacy={len(original)}, active={len(refs)}')
     for value in urls.values():
         url = urlsplit(value)
         if (url.scheme != 'https' or not url.hostname or url.username is not None or url.query or url.fragment
                 or url.port not in (None, 443) or '\\' in value or any(c.isspace() for c in value)):
             raise InvalidManifest('RUNTIME_ENDPOINTS')
-    return {'pool': {'detour_source_refs': (config.get('pool') or {}).get('detour_source_refs', [])},
+    return {'pool': {'detour_source_refs': refs},
             'subscriptions': [urls['subscription']],
             'source_sync': {'manifest_url': urls['manifest'], 'manifest_token': config['source_sync']['manifest_token'],
                             'fallback_subscriptions': [urls['subscription']]},

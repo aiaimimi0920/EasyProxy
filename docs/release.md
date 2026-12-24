@@ -102,6 +102,12 @@ label-scoped resources and must not start, stop, replace, or attach the legacy
 
 同一 PR 的新提交会取消旧的 `Validate` 运行，不会取消主干、手动或发布任务。原生发布为独立流程，见下文。
 
+若两个镜像已构建并通过冒烟，但运行时验收失败，在默认分支手动运行 `Publish GHCR Images`，
+选择 `target=verify-service`，传 `release_tag` 和 `verify_digest`（服务镜像完整索引摘要）。
+它保留预检、核对远程 tag 与摘要、按摘要拉取并复验全部服务场景，不运行有写权限的发布 job。
+分别记录原始构建提交、验收提交和两次运行，不能用复验冒充重新构建。缓存导出失败不影响镜像发布；
+构建、推送、摘要校验、冒烟和运行时验收失败仍阻断相应流程。
+
 ### What native publication does and does not validate
 
 `publish-github-release.yml` builds all three target pairs and runs only
