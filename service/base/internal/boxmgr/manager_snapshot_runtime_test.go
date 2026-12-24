@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -24,7 +25,8 @@ func TestStartNeverPublishesClosedBoxAfterPortConflicts(t *testing.T) {
 			}
 			manager := New(cfg, monitor.Config{})
 			t.Cleanup(func() { _ = manager.Close() })
-			var bindErr, closeErr error
+			var bindErr error
+			closeErr := os.ErrClosed // real sing-box closes itself on failed Start
 			want := 10
 			if failClose {
 				closeErr = errors.New("candidate close failed")

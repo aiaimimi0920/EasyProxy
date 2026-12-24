@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -231,7 +232,9 @@ func (m *Manager) Start(ctx context.Context) error {
 			m.logger.Warnf("failed to restore monitor stats from store: %v", err)
 		}
 		if err = instance.Start(); err != nil {
-			if closeErr := instance.Close(); closeErr != nil {
+			// sing-box closes itself when Start fails. A second Close then
+			// returns exactly os.ErrClosed; other cleanup errors must abort.
+			if closeErr := instance.Close(); closeErr != nil && closeErr != os.ErrClosed {
 				return errors.Join(fmt.Errorf("start sing-box: %w", err), fmt.Errorf("close failed candidate: %w", closeErr))
 			}
 			if retry+1 == maxRetries {
