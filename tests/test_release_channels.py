@@ -54,6 +54,11 @@ def test_migrated_detours_are_explicit_not_inferred():
             check.runtime_inputs(CONFIG, json.dumps({**ENDPOINTS, 'detour_source_refs': bad}))
 
 
+def test_private_audit_listener_range_precedes_pool_and_linux_ephemeral_ports():
+    base = easyproxy_audit_args.PRIVATE_NODE_PORT_BASE
+    assert 1024 <= base and base + 10000 < 22323 < 29888 < 30000 < 32768
+
+
 def test_probe_progress_does_not_include_node_details(capsys):
     result = {'ok': True, 'attempts': [{'lease_id': '', 'error': 'secret'}, {'lease_id': 'secret'}]}
     easyproxy_audit_args.private_probe_progress(['secret'], [], result, result, result, ['secret'])

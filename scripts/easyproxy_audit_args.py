@@ -5,6 +5,11 @@ import sys
 import time
 
 
+# The private validation container publishes only the API and pool. Its node
+# listeners must not overlap outbound preferred-IP probe sockets (32768+).
+PRIVATE_NODE_PORT_BASE = 12000
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a shared EasyProxy-backed availability audit for subscriptions, proxies, and manifest sources.")
     parser.add_argument("--audit-id", default=f"audit-{time.strftime('%Y%m%d-%H%M%S')}")

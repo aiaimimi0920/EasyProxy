@@ -12,6 +12,41 @@ import (
 	"easy_proxies/internal/monitor"
 )
 
+func TestStartNeverPublishesClosedBoxAfterPortConflicts(t *testing.T) {
+	for _, failClose := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failClose=%t", failClose), func(t *testing.T) {
+			enabled := false
+			cfg := &config.Config{
+				Mode:       "multi-port",
+				Nodes:      []config.NodeConfig{{Name: "initial", Port: 12000}},
+				MultiPort:  config.MultiPortConfig{Address: "127.0.0.1", BasePort: 12000},
+				Management: config.ManagementConfig{Enabled: &enabled},
+			}
+			manager := New(cfg, monitor.Config{})
+			t.Cleanup(func() { _ = manager.Close() })
+			var bindErr, closeErr error
+			want := 10
+			if failClose {
+				closeErr = errors.New("candidate close failed")
+				want = 1
+			}
+			calls := 0
+			manager.boxFactory = func(_ context.Context, c *config.Config) (managedBox, error) {
+				calls++
+				bindErr = fmt.Errorf("listen tcp 0.0.0.0:%d: bind: address already in use", c.Nodes[0].Port)
+				return &fakeManagedBox{startErr: bindErr, closeErr: closeErr}, nil
+			}
+			err := manager.Start(context.Background())
+			if err == nil || !errors.Is(err, bindErr) || (failClose && !errors.Is(err, closeErr)) || calls != want {
+				t.Fatalf("Start() error = %v, attempts = %d, want %d", err, calls, want)
+			}
+			if manager.currentBox != nil || manager.lastAppliedCfg != nil || manager.idle {
+				t.Fatal("failed start committed runtime state")
+			}
+		})
+	}
+}
+
 func TestStartCapturesIndependentLastAppliedSnapshot(t *testing.T) {
 	managementDisabled := false
 	cfg := &config.Config{

@@ -231,7 +231,12 @@ func (m *Manager) Start(ctx context.Context) error {
 			m.logger.Warnf("failed to restore monitor stats from store: %v", err)
 		}
 		if err = instance.Start(); err != nil {
-			_ = instance.Close()
+			if closeErr := instance.Close(); closeErr != nil {
+				return errors.Join(fmt.Errorf("start sing-box: %w", err), fmt.Errorf("close failed candidate: %w", closeErr))
+			}
+			if retry+1 == maxRetries {
+				return fmt.Errorf("start sing-box after %d attempts: %w", maxRetries, err)
+			}
 			// Check if it's a port conflict error
 			if conflictPort := extractPortFromBindError(err); conflictPort > 0 {
 				m.logger.Warnf("port %d is in use, reassigning and retrying...", conflictPort)

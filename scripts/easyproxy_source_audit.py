@@ -15,12 +15,12 @@ import requests
 import yaml
 
 try:
-    from .easyproxy_audit_args import parse_args, private_probe_progress
+    from .easyproxy_audit_args import PRIVATE_NODE_PORT_BASE, parse_args, private_probe_progress
     from .easyproxy_audit_state import AuditState
     from .easyproxy_audit_image import inspect_image
     from .easyproxy_audit_lifecycle import AuditContainer
 except ImportError:
-    from easyproxy_audit_args import parse_args, private_probe_progress
+    from easyproxy_audit_args import PRIVATE_NODE_PORT_BASE, parse_args, private_probe_progress
     from easyproxy_audit_state import AuditState
     from easyproxy_audit_image import inspect_image
     from easyproxy_audit_lifecycle import AuditContainer
@@ -117,7 +117,8 @@ def main() -> int:
             raise ValueError("EASYPROXY_AUDIT_IMAGE_IDENTITY")
         image_identity = inspect_image(args.expected_image_id, args.expected_source_sha)
     effective_image = args.expected_image_id or ensure_image(args.image, args.build_if_missing, args.audit_id)
-    multi_port_base = get_free_port_range_start(34000 + random.randint(0, 20) * 100, 81)
+    multi_port_base = (PRIVATE_NODE_PORT_BASE if args.sources_stdin else
+                       get_free_port_range_start(34000 + random.randint(0, 20) * 100, 81))
     management_password = secrets.token_urlsafe(32)
     config_payload = build_config(
         policy,
@@ -493,6 +494,9 @@ def main() -> int:
         logs_path = artifact_dir / "docker.log"
         try:
             logs = run(["docker", "logs", container_name], capture=True, check=False, timeout=15)
+            if args.sources_stdin:
+                conflicts = ((logs.stdout or '') + (logs.stderr or '')).count('is in use, reassigning and retrying')
+                print(f'Runtime startup: port_conflicts={conflicts}', file=sys.stderr)
             logs_path.write_text((logs.stdout or "") + (logs.stderr or ""), encoding="utf-8")
             if logs.returncode != 0:
                 expected_negative = False
