@@ -42,6 +42,9 @@ def bootstrap(request_path: Path, result_path: Path, *, environment) -> int:
             with phase("PYTHON"):
                 runtime = prepare_python(prepared / ".sba/requirements-linux.lock", output / "python")
         env = {**python_environment(output), **values, "RUNNER_TEMP": str(output)}
+        if request.action in ("deploy", "update") and "EP_PREPARED_SHA256" in environment:
+            env.update(EP_PREPARED_SHA256=environment["EP_PREPARED_SHA256"],
+                       EP_REUSE_EDGE=environment["EP_REUSE_EDGE"], EP_PREPARED_PATH=str(temporary / "edge.approved"))
         with (output / "execution.private.log").open("xb") as log:
             result = subprocess.run([str(runtime.python), "-B", "-s", str(prepared / ".sba/execute.py"),
                 "--request", str(request_path), "--result", str(result_path), "--output", str(output / "operation"),

@@ -4,8 +4,8 @@ name: SBA Read-only Preflight
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Exact application commit to inspect without deployment credentials
-        required: true
+        description: Optional confirmation of the exact dispatch commit
+        required: false
         type: string
 
 permissions:
@@ -19,6 +19,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Reject a different commit before loading candidate code
+        if: ${{ inputs.source_sha && inputs.source_sha != github.sha }}
+        run: exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
@@ -28,12 +31,21 @@ jobs:
           python-version: '3.12'
       - name: Inspect fixed source without write credentials
         env:
-          PREFLIGHT_SOURCE_SHA: ${{ inputs.source_sha }}
+          PREFLIGHT_SOURCE_SHA: ${{ github.sha }}
         run: >-
           python -B -s .sba/preflight.py
           --source-sha "$PREFLIGHT_SOURCE_SHA"
           --output "$RUNNER_TEMP/easyproxy-preflight"
           --report "$RUNNER_TEMP/easyproxy-preflight.safe.json"
+      - name: Build only the immutable edge module at the dispatch commit
+        run: '"$RUNNER_TEMP/easyproxy-preflight/python/venv/bin/python" -B -s .sba/preflight_edge.py "$RUNNER_TEMP/easyproxy-preflight" "$GITHUB_SHA"'
+      - name: Retain raw edge bytes for independent digest verification
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          path: ${{ runner.temp }}/easyproxy-preflight/edge-build/edge.mjs
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
       - name: Retain only the fixed-schema public diagnostic
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -142,6 +142,8 @@ def test_workflow_has_no_deployment_credentials_or_arbitrary_artifact_upload():
     assert "workflow_dispatch:" in body and "persist-credentials: false" in body and "contents: read" in body
     assert "secrets." not in body and "id-token:" not in body and "environment:" not in body
     assert "path: ${{ runner.temp }}/easyproxy-preflight.safe.json" in body
+    assert 'PREFLIGHT_SOURCE_SHA: ${{ github.sha }}' in body and 'inputs.source_sha != github.sha' in body
+    assert 'archive: false' in body and 'path: ${{ runner.temp }}/easyproxy-preflight/edge-build/edge.mjs' in body
 
 
 @pytest.mark.parametrize("error,expected", [

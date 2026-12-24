@@ -36,6 +36,26 @@ node ../SpringBok/pages/check-example.mjs .
    `taskId, draft, plan, expiresAt, confirmation`。响应丢失或状态未知时，先用原 `taskId` 查询
    `POST /deployments/state`，不要重发提交。
 
+## 1.1.3 试点的启用顺序
+
+这是候选合同，不是当前线上版本。`deploy` 和 `update` 必须由支持 `SBA_SDK`、检查点和制品计划的固定执行器发起。
+先在非默认分支审查工作流与提交，保护精确 SHA 标签，再在该标签运行无部署秘密的 `sba-preflight.yml`。
+可选 `source_sha` 只能确认标签的 SHA；历史诊断请用独立的本地 `preflight.py`。诊断 JSON 不证明制品成功，
+必须另核成功首轮 run、原始 `edge.mjs` 和独立重建摘要，由 SpringBok 私有发布器写入专用制品桶。
+未配置私有桶、预检策略和固定执行器前不要切换默认部署版本；不得用本地重编绕过缺失的计划。
+
+`edge-code` 只包含静态程序。全量路径使用 SDK 已验字节；差异路径实读现有模块，并在共同 writer 内复核摘要。
+旧版本标签与绑定仍由发布器核实，代码相同时仍需发布新版本元数据、读回并完成原有备份、迁移、审计和同步。
+SDK 只包裹一次整套业务发布；`target-0` 不是其他资源或 writer 状态的证明。没有重新授权 1.1.2 的特定 `repair`。
+未确认时查原任务、run、受保护日志与资源实况，不能按 `providerCode` 自动重试或放锁。
+
+本仓保留独立实例 `sba-pilot-1224` 做真实部署与差异演练。它使用独立 D1、业务桶、环境、公开入口和秘密，
+只做本次部署的采集、审计和同步，不加入周期刷新注册表、不写 GitHub 刷新秘密。注册表含该实例或在配置时变化则拒绝。
+它的所有权标记额外含 `refreshEnabled: false`，旧刷新入口也会拒绝。不得对现有生产实例做中断演练。
+
+离线联测：将 `SPRINGBOK_SDK_PATH` 设为已审核的 SpringBok `sdk/application.mjs` 的本机绝对路径，
+执行 `node --test .sba/tests/sdk-suite.test.mjs`；未配置时跨仓用例会跳过。另运行 `.sba/tests` 下 Python 测试。
+
 ## 不变的操作边界
 
 - 固定批准源码与 gitlink，构建与状态放在源码外，不使用未提交工作树冒充发布版本。

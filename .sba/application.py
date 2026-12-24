@@ -52,6 +52,10 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         return {"checks": verified["checks"]}
     with phase("CREDENTIALS"):
         values = request.credentials(environment)
+    edge_inputs = {}
+    if request.action in ("deploy", "update") and "EP_PREPARED_SHA256" in environment:
+        from prepared_edge import read_prepared
+        edge_inputs = read_prepared(environment, request.action)
     if request.action == "destroy-preview":
         with phase("DESTROY_PREVIEW"):
             return destroy_preview(request, root, output, credentials=values)
@@ -147,7 +151,7 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         recovery = {"recovery_request": request}
     with phase("PUBLISH"):
         result = deploy_suite(deployment, root, tools, image, sealer, bodies, output / "publish",
-                              credentials=values, migration_settings=migration, **recovery)
+                              credentials=values, migration_settings=migration, **recovery, **edge_inputs)
     if request.action == "repair":
         expected = {"suite-published": True, "service-ready": True}
         if migration_recovery or update_inputs:
