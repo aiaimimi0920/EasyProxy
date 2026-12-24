@@ -1,6 +1,6 @@
 // Copied beside the approved MiSub Functions router, never into its repository.
 import { authMiddleware } from './modules/auth-middleware.js';
-import { StorageFactory } from './storage-adapter.js';
+import { invalidateD1CollectionCache } from './storage-adapter.js';
 import { canonicalJSONStringify } from '../src/shared/backup-format.js';
 import { readBody } from './sba-body.mjs';
 
@@ -32,23 +32,46 @@ function changes(value, allowed = managed) {
 }
 
 async function applyDiff(env, before, subscriptions, profiles, allSources) {
+    const db = env.MISUB_DB;
+    const statements = [];
     for (const [table, diff] of [['subscriptions', subscriptions], ['profiles', profiles]]) {
-        const current = await env.MISUB_DB.prepare(`SELECT data FROM ${table}`).all();
+        const current = await db.prepare(`SELECT id, data FROM ${table}`).all();
         if (current.success !== true || !Array.isArray(current.results)) return response(503, 'READ_UNKNOWN');
         const rows = collection(current.results.map(row => JSON.parse(row.data)));
-        if (!same(sorted(rows), sorted(before[table]))) return response(409, 'CONCURRENT_EDIT');
+        if (rows.some((row, i) => row.id !== current.results[i].id) ||
+            !same(sorted(rows), sorted(before[table]))) return response(409, 'CONCURRENT_EDIT');
         const ids = new Set(rows.map(row => row.id));
         if (diff.added.some(row => ids.has(row.id)) || diff.updated.some(row => !ids.has(row.id)) ||
             diff.removed.some(id => !ids.has(id))) return response(409, 'CONCURRENT_EDIT');
+        // Recheck raw rows inside the transaction. A mismatched snapshot raises a SQL error
+        // (SQLite evaluates only the selected CASE arm), aborting the entire batch.
+        statements.push(db.prepare(`SELECT CASE WHEN count(*) = ? THEN 1 ELSE json('stale') END FROM ${table}`).bind(rows.length));
+        for (let i = 0; i < rows.length; i += 40) {
+            const part = current.results.slice(i, i + 40);
+            statements.push(db.prepare(`SELECT CASE WHEN count(*) = ? THEN 1 ELSE json('stale') END FROM ${table}
+                WHERE (id, data) IN (VALUES ${part.map(() => '(?, ?)').join(',')})`)
+                .bind(part.length, ...part.flatMap(row => [row.id, row.data])));
+        }
     }
-    const storage = StorageFactory.createAdapter(env, 'd1');
     // Deliberately bypass handleMisubsSave: it probes every existing source,
     // launches notifications and clears unrelated caches even for a diff.
-    // Multiple D1 operations are not an atomic compare-and-swap transaction.
-    for (const row of allSources) await storage.putSubscription(row);
-    for (const id of subscriptions.removed) await storage.deleteSubscriptionById(id);
+    // Use the same row format as the pinned adapter, with <= 80 bindings per mutation.
+    for (let i = 0; i < allSources.length; i += 40) {
+        const part = allSources.slice(i, i + 40);
+        statements.push(db.prepare(`INSERT OR REPLACE INTO subscriptions (id, data, updated_at) VALUES
+            ${part.map(() => '(?, ?, CURRENT_TIMESTAMP)').join(',')}`).bind(...part.flatMap(row => [row.id, JSON.stringify(row)])));
+    }
+    for (let i = 0; i < subscriptions.removed.length; i += 80) {
+        const ids = subscriptions.removed.slice(i, i + 80);
+        statements.push(db.prepare(`DELETE FROM subscriptions WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids));
+    }
     const target = [...profiles.added, ...profiles.updated][0];
-    await storage.putProfile(target);
+    statements.push(db.prepare('INSERT OR REPLACE INTO profiles (id, data, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)')
+        .bind(target.id, JSON.stringify(target)));
+    const results = await db.batch(statements);
+    invalidateD1CollectionCache(db, 'subscriptions');
+    invalidateD1CollectionCache(db, 'profiles');
+    if (results.length !== statements.length || results.some(row => row.success !== true)) return response(503, 'SYNC_UNKNOWN');
     return response(200, 'SAVED');
 }
 

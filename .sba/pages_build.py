@@ -177,6 +177,11 @@ def build_pages(root: Path, repository: str, sha: str, node: Path, npm_cli: Path
         (project / "functions/_middleware.js").write_bytes(adapters["pages-middleware.mjs"])
         require(not (project / "functions/sba-managed.js").exists(), "SOURCE")
         (project / "functions/sba-managed.js").write_bytes(adapters["misub-managed.mjs"])
+        # Expose the pinned adapter's cache invalidator only in this disposable bundle copy.
+        storage = project / "functions/storage-adapter.js"
+        adapter = _plain_file(storage)
+        require(adapter.count(b"function invalidateD1CollectionCache(database, table) {") == 1, "SOURCE")
+        storage.write_bytes(adapter + b"\nexport { invalidateD1CollectionCache };\n")
         require(not (project / "functions/sba-body.mjs").exists(), "SOURCE")
         (project / "functions/sba-body.mjs").write_bytes(adapters["misub-body.mjs"])
         for name, target in (("misub-quota.mjs", "sba-quota.mjs"), ("traffic-quota.mjs", "sba-traffic-quota.mjs")):

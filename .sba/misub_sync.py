@@ -224,7 +224,8 @@ def _preserved(baseline: dict, expected: dict, actual: dict):
 
 
 def sync_misub(owner: Coordinator, permit: Permit, candidate: Candidate, audit, public: PublicArtifacts,
-                root: Path, inventory: list[dict], *, admin_password: str, manifest_token: str, ech_token: str) -> dict:
+                root: Path, inventory: list[dict], *, admin_password: str, manifest_token: str, ech_token: str,
+                recovery_snapshot: str | None = None) -> dict:
     from coordination import inventory_digest
     require(permit.action in ("deploy", "update", "preview", "refresh") and inventory_digest(inventory) == owner.inventory_digest, "IDENTITY")
     uris, _ = validated_audit(owner, permit, candidate, audit, root, public)
@@ -240,6 +241,9 @@ def sync_misub(owner: Coordinator, permit: Permit, candidate: Candidate, audit, 
     api = MiSubAPI(projects[0]["name"], admin_password, manifest_token)
     try:
         baseline = api.snapshot()
+        if recovery_snapshot is not None:
+            from coordination import _encode
+            require(hashlib.sha256(_encode(baseline)).hexdigest() == recovery_snapshot, 'CONCURRENT_EDIT')
         settings = api.request("GET", "/api/settings")
         # Saving existing subscriptions can send Telegram notifications. This
         # stage must remain bounded and side-effect isolated, including previews.

@@ -36,6 +36,8 @@ from repair_context import WRITER_IDLE_REPAIR_ID, WRITER_IDLE_ACTIVE_RELEASE
 from repair_context import AUDIT_TIMEOUT_REPAIR_ID, AUDIT_TIMEOUT_ACTIVE_RELEASE
 from repair_context import GENERATION_CONFIG_IDLE_REPAIR_ID, GENERATION_CONFIG_IDLE_ACTIVE_RELEASE
 from repair_context import RUNTIME_IDLE_CONTEXT, RUNTIME_IDLE_ACTIVE_RELEASE
+from repair_context import SYNC_REPAIR_ID
+from sync_repair import inspect_inputs
 
 
 def execute(request: ApplicationRequest, root: Path, output: Path, *, environment) -> dict:
@@ -84,8 +86,12 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     source_release = idle_release or (AUDIT_TIMEOUT_ACTIVE_RELEASE if audit_timeout_recovery else WRITER_IDLE_ACTIVE_RELEASE if writer_idle else MIGRATION_ACTIVE_RELEASE if promotion_recovery else request.previous)
     previous_inputs = None
     registered = []
-    update_inputs = request.action == "update" or writer_idle or audit_timeout_recovery or idle_release is not None
-    if update_inputs or promotion_recovery:
+    sync_recovery = request.action == "repair" and request.context.get("repairId") == SYNC_REPAIR_ID
+    update_inputs = request.action == "update" or writer_idle or audit_timeout_recovery or idle_release is not None or sync_recovery
+    if sync_recovery:
+        with phase("WRITER"):
+            previous_inputs = inspect_inputs(request, root, values)
+    elif update_inputs or promotion_recovery:
         with phase("GENERATION_BASELINE"):
             previous_inputs = load_previous_inputs(request.config, source_release, values)
     if update_inputs:
@@ -121,6 +127,8 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
         deployment = replace(request, action="update", previous=dict(AUDIT_TIMEOUT_ACTIVE_RELEASE), context=None)
     if idle_release:
         deployment = replace(request, action="update", previous=dict(idle_release), context=None)
+    if sync_recovery:
+        deployment = replace(request, action="update", previous=dict(RUNTIME_IDLE_ACTIVE_RELEASE), context=None)
     recovery = {"recovery_request": request} if request.action == "repair" and request.context.get("repairId") in (GITHUB_REPAIR_ID, PAGES_REPAIR_ID, ASSETS_REPAIR_ID, GENERATION_REPAIR_ID, PAGES_DIAGNOSTIC_REPAIR_ID, GENERATION_OUTPUTS_REPAIR_ID, PAGES_ASSET_PROTOCOL_REPAIR_ID, FRESH_DOMAIN_REPAIR_ID, MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID, AUDIT_TIMEOUT_REPAIR_ID) else {}
     if fresh_pristine:
         # 长时间本地构建后、首次写入前重核全部空现场；不使用旧 writer 恢复路径。
@@ -135,6 +143,8 @@ def execute(request: ApplicationRequest, root: Path, output: Path, *, environmen
     if idle_release:
         with phase("WRITER"):
             assert_generation_config_idle(request, values)
+    if sync_recovery:
+        recovery = {"recovery_request": request}
     with phase("PUBLISH"):
         result = deploy_suite(deployment, root, tools, image, sealer, bodies, output / "publish",
                               credentials=values, migration_settings=migration, **recovery)

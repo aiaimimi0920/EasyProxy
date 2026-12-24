@@ -1,18 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
+import path from 'node:path';
+import { createRuntime } from './miniflare-runtime.mjs';
 
 const code = (await readFile(new URL('../misub-managed.mjs', import.meta.url), 'utf8'))
     .replace("import { authMiddleware } from './modules/auth-middleware.js';",
         'const authMiddleware = async request => request.headers.get("Cookie") === "fixture-auth";')
-    .replace("import { StorageFactory } from './storage-adapter.js';",
-        'const StorageFactory = { createAdapter: env => env.__adapter };')
+    .replace("import { invalidateD1CollectionCache } from './storage-adapter.js';",
+        'const invalidateD1CollectionCache = () => {};')
     .replace("'../src/shared/backup-format.js'",
         JSON.stringify(new URL('../../upstreams/misub/src/shared/backup-format.js', import.meta.url).href))
     .replace("'./sba-body.mjs'",
         JSON.stringify(new URL('../misub-body.mjs', import.meta.url).href));
 
-const { guestSync } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const { guestSync, managedSync } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+
+test('real D1: 519 managed rows and profile commit together, including stale and rollback cases', {
+    skip: !process.env.EASYPROXY_TEST_MINIFLARE || !process.env.EASYPROXY_TEST_ARTIFACT_ROOT,
+}, async t => {
+    const root = await mkdtemp(path.join(process.env.EASYPROXY_TEST_ARTIFACT_ROOT, 'sync-batch-'));
+    const mf = await createRuntime(process.env.EASYPROXY_TEST_MINIFLARE, {
+        modules: true, script: 'export default {fetch(){return new Response()}}',
+        compatibilityDate: '2026-03-25', d1Databases: ['MISUB_DB'],
+    }, root);
+    t.after(() => mf.dispose());
+    const db = await mf.getD1Database('MISUB_DB');
+    await db.prepare('CREATE TABLE subscriptions(id TEXT PRIMARY KEY, data TEXT, updated_at TEXT)').run();
+    await db.prepare("CREATE TABLE profiles(id TEXT PRIMARY KEY, data TEXT CHECK(data NOT LIKE '%reject-test%'), updated_at TEXT)").run();
+    const sha = 'b'.repeat(40);
+    const rows = Array.from({ length: 519 }, (_, i) => ({ id: `proxy_runtime_node_${i + 1}`, kind: 'proxy_uri',
+        input: 'trojan://fixture@192.0.2.1:443#' + i, url: 'trojan://fixture@192.0.2.1:443#' + i, enabled: true, notes: 'a'.repeat(1024) }));
+    const profile = { id: 'aggregator_global', customId: 'aggregator-global', subscriptions: [], enabled: true,
+        manualNodes: rows.map(r => r.id) };
+    async function send(before, subscriptions, profiles, binding = db) {
+        const request = new Request('https://fixture.invalid/api/sba/managed-sync', { method: 'POST',
+            headers: { Origin: 'https://fixture.invalid', Cookie: 'fixture-auth' },
+            body: JSON.stringify({ before, sourceSha: sha, operationId: 'a'.repeat(32), diff: { subscriptions, profiles } }) });
+        return (await managedSync({ request, env: { MISUB_DB: binding, SBA_RELEASE_SHA: sha } })).status;
+    }
+    const add = added => ({ added, updated: [], removed: [] });
+    const update = updated => ({ added: [], updated, removed: [] });
+    assert.equal(await send({ subscriptions: [], profiles: [] }, add(rows), add([profile])), 200);
+    const before = { subscriptions: rows, profiles: [profile] };
+    const next = update(rows.map(row => ({ ...row, notes: 'new' })));
+    assert.equal(await send(before, next, update([{ ...profile, name: 'reject-test' }])), 503);
+    assert.equal(await db.prepare(`SELECT count(*) AS n FROM subscriptions WHERE data LIKE '%new%'`).first('n'), 0);
+    assert.equal(await send(before, next, update([profile])), 200);
+    assert.equal(await send(before, next, update([profile])), 409);
+    const race = { prepare: sql => db.prepare(sql), batch: async statements => {
+        await db.prepare(`UPDATE subscriptions SET data = '{}' WHERE id = 'proxy_runtime_node_519'`).run();
+        return db.batch(statements);
+    } };
+    assert.equal(await send({ subscriptions: next.updated, profiles: [profile] }, update(rows), update([profile]), race), 503);
+    assert.equal(await db.prepare(`SELECT count(*) AS n FROM subscriptions WHERE data LIKE '%new%'`).first('n'), 518);
+});
 
 test('deployed middleware dispatches guest-sync in production and isolates it in preview', async () => {
     const source = (await readFile(new URL('../pages-middleware.mjs', import.meta.url), 'utf8'))
@@ -52,19 +95,22 @@ function createMemoryEnv(initialSubscriptions, initialProfiles, sha = 'a'.repeat
             SBA_RELEASE_SHA: sha,
             MISUB_DB: {
                 prepare(sql) {
-                    const table = sql === 'SELECT data FROM subscriptions' ? 'subscriptions' : 'profiles';
+                    const table = sql.includes('subscriptions') ? 'subscriptions' : 'profiles';
                     return {
+                        bind: (...args) => ({ sql, table, args }),
                         all: async () => ({
                             success: true,
-                            results: [...db[table].values()].map(row => ({ data: JSON.stringify(row) })),
+                            results: [...db[table].values()].map(row => ({ id: row.id, data: JSON.stringify(row) })),
                         }),
                     };
                 },
-            },
-            __adapter: {
-                putSubscription: async row => { db.subscriptions.set(row.id, structuredClone(row)); },
-                deleteSubscriptionById: async id => { db.subscriptions.delete(id); },
-                putProfile: async row => { db.profiles.set(row.id, structuredClone(row)); },
+                async batch(statements) {
+                    return statements.map(({ sql, table, args }) => {
+                        if (sql.startsWith('INSERT')) for (let i = 0; i < args.length; i += 2) db[table].set(args[i], JSON.parse(args[i + 1]));
+                        if (sql.startsWith('DELETE')) for (const id of args) db[table].delete(id);
+                        return { success: true };
+                    });
+                },
             },
         },
     };

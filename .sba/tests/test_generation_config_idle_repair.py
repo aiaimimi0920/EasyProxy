@@ -20,7 +20,7 @@ from repair_context import (
     GENERATION_CONFIG_IDLE_ACTIVE_RELEASE as ACTIVE,
     GENERATION_CONFIG_IDLE_CONTEXT as CONTEXT,
     GENERATION_CONFIG_IDLE_PARENT_RELEASE as PARENT,
-    RUNTIME_IDLE_CONTEXT, RUNTIME_IDLE_PARENT_RELEASE, RUNTIME_IDLE_ACTIVE_RELEASE,
+    RUNTIME_IDLE_CONTEXT, RUNTIME_IDLE_PARENT_RELEASE, RUNTIME_IDLE_ACTIVE_RELEASE, SYNC_CONTEXT,
 )
 from request import RequestError, SECRETS, parse_request
 from suite_config import parse_configuration
@@ -154,7 +154,8 @@ def test_read_only_preflight_fails_closed(approved, monkeypatch, fault):
     store.create_stage.assert_not_called()
 
 
-@pytest.mark.parametrize("context,job_id", [(CONTEXT, parent.JOB_ID), (RUNTIME_IDLE_CONTEXT, 159096051892)])
+@pytest.mark.parametrize("context,job_id", [(CONTEXT, parent.JOB_ID), (RUNTIME_IDLE_CONTEXT, 159096051892),
+                                            (SYNC_CONTEXT, 159107066244)])
 def test_parent_verification_uses_only_public_run_job_and_repo_refresh_endpoints(monkeypatch, context, job_id):
     run_row = {"id": context["parentRunId"], "run_attempt": 1, "status": "completed", "conclusion": "success",
                "head_sha": parent.EXECUTOR_SHA, "event": "workflow_dispatch", "path": ".github/workflows/sba-execute-linux.yml",
@@ -181,7 +182,7 @@ def test_parent_verification_uses_only_public_run_job_and_repo_refresh_endpoints
                 if state.mutate == "job":
                     row["id"] = 1
                 return Response(json.dumps({"total_count": 1, "jobs": [row]}).encode())
-            if url.startswith(parent.REFRESH_RUNS):
+            if url.startswith(parent.REFRESH_RUNS) or url.startswith(parent.REFRESH_RUNS.replace('aggregator-refresh', 'guest-refresh')):
                 busy = 1 if state.mutate == "refresh" else 0
                 return Response(json.dumps({"total_count": busy, "workflow_runs": [{}] * busy}).encode())
             row = copy.deepcopy(run_row)
@@ -191,7 +192,7 @@ def test_parent_verification_uses_only_public_run_job_and_repo_refresh_endpoints
 
     monkeypatch.setattr(parent, "secure_session", Session)
     parent.verify_parent_receipt("fixture-token", context)
-    assert len(state.urls) == 7 and state.closed == 1
+    assert len(state.urls) == (12 if context == SYNC_CONTEXT else 7) and state.closed == 1
     for mutation in ("run", "job", "refresh"):
         state.mutate = mutation
         with pytest.raises(parent.GenerationConfigIdleParentError):

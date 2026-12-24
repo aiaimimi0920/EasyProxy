@@ -252,14 +252,18 @@ def validated_audit(owner: Coordinator, permit: Permit, candidate: Candidate, au
 
 def promote_candidate(owner: Coordinator, permit: Permit, store: ArtifactStore, public: PublicArtifacts,
                       candidate: Candidate, *, audit, root: Path,
-                      min_nodes: int = 1, min_sources: int = 1) -> dict:
+                      min_nodes: int = 1, min_sources: int = 1, sync_baseline=None) -> dict:
     state = _owned(owner, permit, store)
     uris, aggregator_sha = validated_audit(owner, permit, candidate, audit, root, public)
     bodies = dict(candidate.artifacts)
     require(type(min_nodes) is int and min_nodes > 0 and type(min_sources) is int and min_sources > 0, "COUNTS")
     sources = _source_count(bodies[SOURCE_CACHE])
     require(sources >= min_sources and len(uris) >= min_nodes, "COUNTS")
-    previous, manifest, prior = _previous(store, public, state["active"])
+    if sync_baseline is None:
+        previous, manifest, prior = _previous(store, public, state["active"])
+    else:
+        from sync_repair import previous_publication
+        previous, manifest, prior = previous_publication(owner, permit, store, public, sync_baseline)
     counts = manifest.get("counts", {"nodes": 0, "sources": 0})
     require(type(counts) is dict and all(type(counts.get(key)) is int and counts[key] >= 0 for key in ("nodes", "sources")), "COUNTS")
     require(len(uris) >= counts["nodes"] * .40 and sources >= counts["sources"] * .20, "COUNT_DROP")

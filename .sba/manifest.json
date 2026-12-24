@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "easyproxy-cloud",
   "name": "EasyProxy 云套件",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "entrypoint": "springbok.mjs",
   "runtime": {
     "runner": "ubuntu-24.04",
@@ -45,10 +45,10 @@
   ],
   "repairs": [
     {
-      "id": "continue-runtime-idle-update",
-      "name": "在核实原版本与空闲状态后继续构建失败的升级",
-      "fromErrorCodes": ["EASYPROXY_SBA_RUNTIME_UNKNOWN"],
-      "fromActions": ["update"],
+      "id": "replace-partial-managed-sync",
+      "name": "核实部分同步现场后移交至新版本并重新审计",
+      "fromErrorCodes": ["EASYPROXY_SBA_SYNC_UNKNOWN"],
+      "fromActions": ["repair"],
       "secretNames": [
         "EASYPROXY_CLOUDFLARE_API_TOKEN",
         "EASYPROXY_GITHUB_TOKEN",

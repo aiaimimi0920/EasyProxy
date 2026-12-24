@@ -54,15 +54,15 @@ def test_historical_release_advertised_only_exact_generation_config_idle_update_
     assert repair["fromActions"] == ["repair"] and set(repair["secretNames"]) == SECRETS
 
 
-def test_current_release_only_allows_exact_runtime_idle_update_recovery():
-    from repair_context import RUNTIME_IDLE_CONTEXT
+def test_current_release_only_allows_exact_partial_sync_recovery():
+    from repair_context import SYNC_CONTEXT
     manifest = json.loads((Path(__file__).parents[1] / "manifest.json").read_bytes())
-    assert manifest["version"] == "1.1.1"
+    assert manifest["version"] == "1.1.2"
     assert manifest["entrypoint"] == "springbok.mjs"
     repair, = manifest["repairs"]
-    assert repair["id"] == RUNTIME_IDLE_CONTEXT["repairId"]
-    assert repair["fromErrorCodes"] == [RUNTIME_IDLE_CONTEXT["errorCode"]]
-    assert repair["fromActions"] == ["update"] and repair["secretNames"] == manifest["secrets"]
+    assert repair["id"] == SYNC_CONTEXT["repairId"]
+    assert repair["fromErrorCodes"] == [SYNC_CONTEXT["errorCode"]]
+    assert repair["fromActions"] == ["repair"] and repair["secretNames"] == manifest["secrets"]
 
 
 def test_declaration_templates_produce_the_exact_seven_resource_application_inventory():

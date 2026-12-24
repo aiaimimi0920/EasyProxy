@@ -29,6 +29,8 @@ from edge_repair import begin_recovery as begin_edge_recovery
 from promotion_copy_repair import begin_recovery as begin_promotion_copy_recovery
 from audit_repair import begin_recovery as begin_audit_timeout_recovery
 from publication_baseline import PublicationBaseline
+from repair_context import SYNC_REPAIR_ID
+from sync_repair import begin_recovery as begin_sync_recovery, SNAPSHOT as SYNC_SNAPSHOT
 from repair_context import EDGE_REPAIR_ID
 from repair_context import PROMOTION_COPY_REPAIR_ID, AUDIT_TIMEOUT_REPAIR_ID
 from repair_context import MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID
@@ -71,7 +73,7 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
             and type(tools) is LinuxTools and type(image) is AuditImage and type(sealer) is Sealer)
     require(recovery_request is None or type(recovery_request) is ApplicationRequest
             and recovery_request.action == "repair" and (request.action == "deploy" or
-                request.action == "update" and recovery_request.context.get("repairId") in (MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID, AUDIT_TIMEOUT_REPAIR_ID))
+                request.action == "update" and recovery_request.context.get("repairId") in (MIGRATION_REPAIR_ID, PROMOTION_REPAIR_ID, EDGE_REPAIR_ID, PROMOTION_COPY_REPAIR_ID, AUDIT_TIMEOUT_REPAIR_ID, SYNC_REPAIR_ID))
             and recovery_request.task_id == request.task_id
             and recovery_request.candidate == request.candidate and recovery_request.config == request.config)
     require(root.is_absolute() and root.resolve(strict=True) == root
@@ -122,6 +124,7 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
                          EDGE_REPAIR_ID: begin_edge_recovery,
                          PROMOTION_COPY_REPAIR_ID: begin_promotion_copy_recovery,
                          AUDIT_TIMEOUT_REPAIR_ID: begin_audit_timeout_recovery,
+                         SYNC_REPAIR_ID: begin_sync_recovery,
                          FRESH_DOMAIN_REPAIR_ID: begin_fresh_domain_recovery,
                          GENERATION_REPAIR_ID: begin_generation_recovery,
                          GENERATION_OUTPUTS_REPAIR_ID: begin_generation_outputs_recovery,
@@ -182,12 +185,14 @@ def deploy_suite(request: ApplicationRequest, root: Path, tools: LinuxTools, ima
         with phase("AUDIT"):
             audit = audit_candidate(owner, permit, candidate, public, root, output / "audit", image=image)
         with phase("PROMOTION"):
-            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root)
+            previous = {"sync_baseline": resume} if type(resume) is PublicationBaseline and resume.recovery == 'sync111' else {}
+            promotion = promote_candidate(owner, permit, artifacts, public, candidate, audit=audit, root=root, **previous)
         stage_checks(promotion, {"candidate-verified", "stable-verified"})
         with phase("SYNC"):
             synchronized = sync_misub(owner, permit, candidate, audit, public, root, config.inventory,
                 admin_password=credentials["EASYPROXY_MISUB_ADMIN_PASSWORD"],
-                manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"])
+                manifest_token=credentials["EASYPROXY_MANIFEST_TOKEN"], ech_token=credentials["EASYPROXY_ECH_TOKEN"],
+                **({"recovery_snapshot": SYNC_SNAPSHOT} if previous else {}))
         stage_checks(synchronized, {"misub-refreshed"})
         with phase("VERIFY"):
             verified = verify_public(config, release, root)

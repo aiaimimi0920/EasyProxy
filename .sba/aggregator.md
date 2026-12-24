@@ -46,10 +46,11 @@ profile 无变化时仍显式绑定已有 aggregator-global，第二次 refresh 
 
 新增 Pages app-owned `/api/sba/managed-sync`，复用原登录 Cookie、同 Origin 和准确
 sourceSha 校验，仅允许 `proxy_runtime_node_<n>` / `conn_ech_workers_pref_<n>` 及唯一
-aggregator-global profile。直接调用原 D1 adapter，避免原保存 handler 即使面对 disabled
+aggregator-global profile。沿用原 D1 行格式和缓存失效逻辑，避免原保存 handler 即使面对 disabled
 订阅也会重探测全部旧来源的副作用。请求逐 chunk 限制 16 MiB，超限取消而非全量读取后拒绝。
 
 保留未管理节点、未改 profile、自定义字段、可见性、到期值及非管理 connector。Python 的
 settings 证据是 sanitized export，不宣称读取了原始 settings 全表；实际 workerd 测试另行
-对比原表和完整用户行。多次 D1 按 ID 操作不是原子 CAS，外部管理员在比较后直接修改仍可能
-竞争；途中失败 UNKNOWN，不自动恢复或解锁。历史非数字管理 ID 不取得本次删除权限。
+对比原表和完整用户行。受管与访客同步都在单个 D1 `batch` 中复核两张表的行数、ID 和原始数据，
+分组写入节点及 profile；任一语句失败整批回滚。HTTP 回执未知仍按 UNKNOWN 停止，不能据此推断
+已经回滚，也不自动重发或解锁。历史非数字管理 ID 不取得本次删除权限。

@@ -29,6 +29,17 @@ RUNTIME_IDLE_CONTEXT = {
 RUNTIME_IDLE_PARENT_RELEASE = {"sourceSha": "dc301503b1c38e65d09d11bae07d33f5b78be64e", "applicationVersion": "1.1.0"}
 RUNTIME_IDLE_ACTIVE_RELEASE = {"sourceSha": "957279ae0c34bd722c29fa3c93ec95c697a6e20d", "applicationVersion": "1.0.37"}
 
+SYNC_REPAIR_ID = "replace-partial-managed-sync"
+SYNC_PARENT_RELEASE = {"sourceSha": "ecf10c1c8f14bc561c186b98b092860f9c4755ab", "applicationVersion": "1.1.1"}
+SYNC_CONTEXT = {
+    "repairId": SYNC_REPAIR_ID,
+    "parentTaskId": "dc-bbc1ee6ec4cd4818aef821abc21f80f4",
+    "parentRunId": 51485151996,
+    "requestDigest": "dec826c5c3ca79a759d12f97ec0208bd30f86460d879de8a72388df05203c2db",
+    "resultDigest": "167fe85bc0a1234a94e8780c29c54a6f81d97fa03d1b18facfce3e8a7d3648e2",
+    "errorCode": "EASYPROXY_SBA_SYNC_UNKNOWN",
+}
+
 # 此操作只恢复已核实的这一份失败回执，不是通用的部分发布接管入口。
 GITHUB_REPAIR_ID = "continue-github-initial-deployment"
 GITHUB_PARENT_RELEASE = {"sourceSha": "9f1c66030fb2913f43401da8cf6328ef57608bf3", "applicationVersion": "1.0.1"}
