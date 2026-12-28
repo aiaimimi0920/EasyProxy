@@ -179,7 +179,6 @@ func (m *Manager) probeGenerationWithOptions(
 	workerLimit := probeAllWorkerLimit(len(tasks))
 	sem := make(chan struct{}, workerLimit)
 	var wg sync.WaitGroup
-	var completed atomic.Int32
 	var available atomic.Int32
 	var failed atomic.Int32
 	failures := probeFailureLog{logger: m.logger}
@@ -188,8 +187,7 @@ scheduling:
 	for _, task := range tasks {
 		if options.background && (shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
 			shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now())) {
-			completed.Add(1)
-			failed.Add(1)
+			summary.Skipped++
 			continue
 		}
 		select {
@@ -230,7 +228,6 @@ scheduling:
 			) {
 				return
 			}
-			completed.Add(1)
 			if probeErr != nil {
 				failed.Add(1)
 				failures.record(probeErr)
@@ -241,9 +238,9 @@ scheduling:
 	}
 	wg.Wait()
 	failures.report(generation)
-	summary.Completed = int(completed.Load())
 	summary.Available = int(available.Load())
 	summary.Failed = int(failed.Load())
+	summary.Completed = summary.Available + summary.Failed
 
 	m.mu.RLock()
 	stale := generation != m.reloadGen

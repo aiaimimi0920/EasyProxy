@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import type { DebugResponse, DebugNode } from '../types'
-import { fetchDebug } from '../api/client'
+import type { DebugResponse, DebugNode, DebugSummaryResponse } from '../types'
+import { ApiError, fetchDebug, fetchDebugSummary } from '../api/client'
+import DebugSummary from './DebugSummary'
 import { formatBytes } from '../utils/format'
 
 function formatTime(isoStr: string): string {
@@ -28,72 +29,66 @@ function formatLogTime(isoStr: string): string {
 }
 
 export default function DebugPanel() {
-  const [data, setData] = useState<DebugResponse | null>(null)
+  const [showDetails, setShowDetails] = useState(false)
+  const [result, setResult] = useState<{ summary?: DebugSummaryResponse; details?: DebugResponse }>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [filter, setFilter] = useState('')
-  const [expandedNode, setExpandedNode] = useState<string | null>(null)
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pending = useRef<AbortController | null>(null)
 
   const loadData = useCallback(async () => {
+    if (pending.current) return
+    const controller = new AbortController()
+    const { signal } = controller
+    pending.current = controller
+    setLoading(true)
     try {
+      const next = showDetails ? { details: await fetchDebug(signal) } : { summary: await fetchDebugSummary(signal) }
+      if (signal.aborted) return
+      setResult(next)
       setError('')
-      const res = await fetchDebug()
-      setData(res)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败')
+      if (signal.aborted) return
+      setResult({})
+      const status = err instanceof ApiError ? `（HTTP ${err.status}）` : ''
+      setError(`${showDetails ? '节点明细' : '诊断摘要'}加载失败${status}，请稍后刷新。`)
     } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    loadData()
-  }, [loadData])
-
-  // Auto refresh
-  useEffect(() => {
-    if (autoRefresh) {
-      intervalRef.current = setInterval(loadData, 5000)
-    }
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current)
-        intervalRef.current = null
+      if (!signal.aborted) {
+        pending.current = null
+        setLoading(false)
       }
     }
+  }, [showDetails])
+
+  useEffect(() => {
+    let active = true
+    void Promise.resolve().then(() => { if (active) void loadData() })
+    return () => {
+      active = false
+      pending.current?.abort()
+      pending.current = null
+    }
+  }, [loadData])
+
+  useEffect(() => {
+    if (!autoRefresh) return
+    const timer = window.setInterval(loadData, 5000)
+    return () => window.clearInterval(timer)
   }, [autoRefresh, loadData])
 
-  const filteredNodes = (data?.nodes || []).filter((node: DebugNode) => {
-    if (!filter) return true
-    return (
-      node.name.toLowerCase().includes(filter.toLowerCase()) ||
-      node.tag.toLowerCase().includes(filter.toLowerCase()) ||
-      (node.last_error || '').toLowerCase().includes(filter.toLowerCase())
-    )
-  })
-
-  // Sort: nodes with errors first, then by failure count desc
-  const sortedNodes = [...filteredNodes].sort((a, b) => {
-    if (a.blacklisted !== b.blacklisted) return a.blacklisted ? -1 : 1
-    if (a.failure_count !== b.failure_count) return b.failure_count - a.failure_count
-    return a.name.localeCompare(b.name)
-  })
-
-  if (loading && !data) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <span className="loading loading-spinner loading-lg text-primary"></span>
-      </div>
-    )
+  const toggleDetails = () => {
+    pending.current?.abort()
+    setResult({})
+    setError('')
+    setLoading(true)
+    setShowDetails(!showDetails)
   }
 
   return (
     <div className="flex flex-col min-h-full animate-in fade-in duration-500">
       {/* Header */}
       <div className="sticky top-0 z-30 bg-base-100/80 backdrop-blur-xl px-4 lg:px-8 py-4 border-b border-base-300/60 shadow-sm">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 max-w-[1600px] mx-auto w-full">
+        <div className="flex flex-wrap justify-between items-center gap-3 max-w-[1600px] mx-auto w-full">
           <div>
             <h2 className="text-2xl font-bold flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary shrink-0 border border-primary/20">
@@ -103,9 +98,19 @@ export default function DebugPanel() {
               </div>
               调试面板
             </h2>
-            <p className="text-sm text-base-content/50 mt-1.5 ml-[3.25rem]">运行时内部状态及错误信息分析</p>
+            <p className="text-sm text-base-content/60 mt-1.5 ml-[3.25rem]">
+              {showDetails ? '节点明细可能包含访问目标和原始错误' : <><span>诊断摘要</span> · 不含访问目标和原始错误</>}
+            </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className="btn btn-outline btn-sm lg:btn-md"
+              aria-expanded={showDetails}
+              title="节点明细可能包含访问目标和原始错误"
+              onClick={toggleDetails}
+            >
+              {showDetails ? '收起节点明细' : '显示节点明细'}
+            </button>
             <label className="flex items-center gap-2 cursor-pointer bg-base-200/50 px-3 py-1.5 rounded-lg border border-base-300/50 hover:border-base-300 transition-colors">
               <span className="text-sm font-medium">自动刷新 (5s)</span>
               <input
@@ -133,37 +138,60 @@ export default function DebugPanel() {
         </div>
       </div>
 
-      <div className="p-4 lg:p-8 space-y-6 flex-1 pb-10 max-w-[1600px] mx-auto w-full">
-        {/* Error */}
+      <div className="p-4 lg:p-8 space-y-6 flex-1 pb-10 min-w-0 max-w-[1600px] mx-auto w-full">
         {error && (
           <div role="alert" className="alert alert-error alert-soft text-sm">
             <span>{error}</span>
           </div>
         )}
 
-        {/* Overview Stats */}
-      {data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
-            <div className="text-xs text-base-content/50 mb-1">总调用数</div>
-            <div className="text-2xl font-bold tabular-nums">{data.total_calls.toLocaleString()}</div>
+        {loading && !result.summary && !result.details && (
+          <div className="flex justify-center py-12" role="status" aria-label="正在加载">
+            <span className="loading loading-spinner loading-lg text-primary"></span>
           </div>
-          <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
-            <div className="text-xs text-base-content/50 mb-1">成功数</div>
-            <div className="text-2xl font-bold tabular-nums text-success">{data.total_success.toLocaleString()}</div>
-          </div>
-          <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
-            <div className="text-xs text-base-content/50 mb-1">失败数</div>
-            <div className="text-2xl font-bold tabular-nums text-error">{(data.total_calls - data.total_success).toLocaleString()}</div>
-          </div>
-          <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
-            <div className="text-xs text-base-content/50 mb-1">成功率</div>
-            <div className={`text-2xl font-bold tabular-nums ${data.success_rate >= 90 ? 'text-success' : data.success_rate >= 70 ? 'text-warning' : 'text-error'}`}>
-              {data.success_rate.toFixed(1)}%
-            </div>
+        )}
+        {result.summary && <DebugSummary data={result.summary} />}
+        {result.details && <DebugDetails data={result.details} />}
+      </div>
+    </div>
+  )
+}
+
+function DebugDetails({ data }: { data: DebugResponse }) {
+  const [filter, setFilter] = useState('')
+  const [expandedNode, setExpandedNode] = useState<string | null>(null)
+  const query = filter.toLowerCase()
+  const sortedNodes = data.nodes.filter((node) => !query ||
+    node.name.toLowerCase().includes(query) || node.tag.toLowerCase().includes(query) ||
+    (node.last_error || '').toLowerCase().includes(query)
+  ).sort((a, b) => {
+    if (a.blacklisted !== b.blacklisted) return a.blacklisted ? -1 : 1
+    if (a.failure_count !== b.failure_count) return b.failure_count - a.failure_count
+    return a.name.localeCompare(b.name)
+  })
+
+  return (
+    <>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 [overflow-wrap:anywhere]">
+        <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
+          <div className="text-xs text-base-content/50 mb-1">总调用数</div>
+          <div className="text-2xl font-bold tabular-nums">{data.total_calls.toLocaleString()}</div>
+        </div>
+        <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
+          <div className="text-xs text-base-content/50 mb-1">成功数</div>
+          <div className="text-2xl font-bold tabular-nums text-success">{data.total_success.toLocaleString()}</div>
+        </div>
+        <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
+          <div className="text-xs text-base-content/50 mb-1">失败数</div>
+          <div className="text-2xl font-bold tabular-nums text-error">{(data.total_calls - data.total_success).toLocaleString()}</div>
+        </div>
+        <div className="rounded-xl bg-base-200/50 border border-base-300/30 p-4 hover:border-primary/30 transition-colors">
+          <div className="text-xs text-base-content/50 mb-1">成功率</div>
+          <div className={`text-2xl font-bold tabular-nums ${data.success_rate >= 90 ? 'text-success' : data.success_rate >= 70 ? 'text-warning' : 'text-error'}`}>
+            {data.success_rate.toFixed(1)}%
           </div>
         </div>
-      )}
+      </div>
 
       {/* Filter */}
       <label className="input input-sm w-full">
@@ -190,10 +218,11 @@ export default function DebugPanel() {
             >
               <input
                 type="checkbox"
+                aria-label={node.name || node.tag}
                 checked={expandedNode === node.tag}
                 onChange={() => setExpandedNode(expandedNode === node.tag ? null : node.tag)}
               />
-              <div className="collapse-title flex items-center gap-3 pr-12">
+              <div className="collapse-title flex items-center gap-3 min-w-0 pr-12">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-sm truncate">{node.name || node.tag}</span>
@@ -216,7 +245,7 @@ export default function DebugPanel() {
                   </div>
                 </div>
               </div>
-              <div className="collapse-content">
+              {expandedNode === node.tag && <div className="collapse-content min-w-0">
                 <div className="pt-2 space-y-3">
                   {/* Detail Info */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
@@ -331,20 +360,12 @@ export default function DebugPanel() {
                     </div>
                   )}
                 </div>
-              </div>
+              </div>}
             </div>
           ))
         )}
       </div>
-
-      {/* Auto-refresh indicator */}
-      {autoRefresh && (
-        <div className="text-center text-xs text-base-content/30 flex items-center justify-center gap-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse"></span>
-          每 5 秒自动刷新 · {data?.nodes.length || 0} 个节点
-        </div>
-      )}
-      </div>
-    </div>
+      <p className="text-center text-xs text-base-content/60">共 {data.nodes.length} 个节点</p>
+    </>
   )
 }

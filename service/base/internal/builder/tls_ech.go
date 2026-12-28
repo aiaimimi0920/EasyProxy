@@ -64,7 +64,8 @@ func buildTLSOptions(query url.Values, skipCertVerify bool) (*option.OutboundTLS
 		echOptions := &option.OutboundECHOptions{Enabled: true}
 		configPEM, err := resolveECHConfigPEM(echValue)
 		if err != nil {
-			log.Printf("⚠️  Failed to prefetch ECH config for %q: %v (falling back to runtime DNS)", echValue, err)
+			// Both the query and resolver error may contain a private DoH URL.
+			log.Print("[builder] WARN: ECH prefetch failed (falling back to runtime DNS)")
 		} else if strings.TrimSpace(configPEM) != "" {
 			echOptions.Config = badoption.Listable[string](splitNonEmptyLines(configPEM))
 		}

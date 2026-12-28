@@ -56,7 +56,10 @@ func TestManifestTimeoutRetry(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header)}, nil
 				}),
 			}}
-			_, err := m.fetchManifestSources(cfg)
+			_, stats, err := m.fetchManifestSources(cfg)
+			if stats.Attempts != calls || stats.FetchTimeouts != min(calls, tc.failures) || stats.BodyTimeouts != 0 {
+				t.Fatalf("unexpected fetch stats: %+v", stats)
+			}
 			if (err != nil) != tc.wantError || calls != tc.wantCalls {
 				t.Fatalf("calls=%d error=%v", calls, err)
 			}
@@ -92,7 +95,7 @@ func TestManifestStalledBodyHasRecoveryWindow(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 		}),
 	}}
-	if _, err := m.fetchManifestSources(cfg); err != nil || calls != 2 {
+	if _, _, err := m.fetchManifestSources(cfg); err != nil || calls != 2 {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
@@ -106,7 +109,7 @@ func TestManifestRetryCancellation(t *testing.T) {
 		cancel()
 		return nil, context.Canceled
 	})}}
-	_, err := m.fetchManifestSources(cfg)
+	_, _, err := m.fetchManifestSources(cfg)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
@@ -154,7 +157,7 @@ func TestManifestBodyAndRequestErrorsNeverRenderInput(t *testing.T) {
 		"https://manifest.invalid/private-ok":  "decode manifest",
 	} {
 		cfg.SourceSync.ManifestURL = raw
-		_, err := m.fetchManifestSources(cfg)
+		_, _, err := m.fetchManifestSources(cfg)
 		if err == nil || !strings.HasPrefix(err.Error(), stage+": ") || strings.Contains(err.Error(), "private-") {
 			t.Fatalf("unexpected %s error: %v", stage, err)
 		}

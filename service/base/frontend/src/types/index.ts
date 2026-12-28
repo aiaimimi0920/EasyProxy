@@ -86,6 +86,42 @@ export interface DebugResponse {
   success_rate: number
 }
 
+interface AvailabilityCounts {
+  total: number
+  effective_available: number
+}
+
+export interface DebugSummaryResponse {
+  node_health: AvailabilityCounts & {
+    pending: number
+    blacklisted: number
+    upstream_auth_failed: number
+    by_protocol: Record<string, AvailabilityCounts>
+  }
+  connection_diagnostics: {
+    total_failures: number
+    cancelled_ignored: number
+    retry_attempts: number
+    suppressed_logs: number
+    by_category: Record<string, number>
+    by_source: Record<string, number>
+    cancelled_by_source?: Record<string, number>
+  }
+  source_sync?: {
+    enabled: boolean
+    manifest_healthy: boolean
+    last_sync: string
+    last_success: string
+    fallback_active: boolean
+    last_manifest_fetch: {
+      attempts: number
+      elapsed_ms: number
+      fetch_timeouts: number
+      body_timeouts: number
+    }
+  }
+}
+
 export interface SettingsData {
   // Global
   mode: string

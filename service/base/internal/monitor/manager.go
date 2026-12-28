@@ -39,12 +39,15 @@ const defaultUpstreamAuthProbeCooldown = 6 * time.Hour
 type Generation uint64
 
 // ProbeSummary is the result of a synchronous health round for one generation.
+// Completed counts accepted results (Available + Failed). Cooldown skips are
+// part of Total but are not new evidence about a node's health.
 type ProbeSummary struct {
 	Generation Generation
 	Total      int
 	Completed  int
 	Available  int
 	Failed     int
+	Skipped    int
 }
 
 // ErrStaleGeneration reports a probe request or completion superseded by a

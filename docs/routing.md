@@ -383,7 +383,11 @@ changes the routing or node health thresholds.
 
 ### 选路失败诊断
 
-先对照 `GET /api/nodes` 的可用节点与 `GET /api/debug` 中的 `connection_diagnostics`。有健康节点不代表它们符合这一次请求的地区、协议、固定标签或其他约束。
+调试面板默认读取 `GET /api/debug/summary`，沿用管理接口认证。`node_health` 是当前池的快照，`pending`、`blacklisted` 和 `upstream_auth_failed` 可能重叠。`connection_diagnostics` 是本次运行累计的事件数，不是独立用户、断网次数或某个日志时间窗的统计。要判断是否还在发生，比较同一实例两次读数的增量。
+
+例如，`by_source.pool_select_udp_protocol` 增长时，先看 `node_health.by_protocol` 中 `hysteria2` 和 `tuic` 的 `effective_available` 与 `total`。若均无可用节点，先核对来源供给、认证和探测结果；若有可用节点，继续排查地区、固定标签、设备策略等限制。协议族统计不代表单次请求一定可用，选点失败也不证明发生了直连回退。
+
+摘要不返回节点标识、目标排行、原始错误、订阅地址或时间线。需要定位具体节点时再打开节点明细，或在受控环境对照 `GET /api/nodes` 和 `GET /api/debug`；不要直接分享完整响应。旧版本启动或重载日志可能含代理入口凭据，限制历史日志及备份的访问，更新后轮换受影响的凭据并同步客户端。
 
 An initial pool selection with no eligible member counts once as
 `no_healthy_proxy`, even if the gateway subsequently falls back to DIRECT.

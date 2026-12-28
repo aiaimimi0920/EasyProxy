@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | 本地设置是否正确 | `/api/settings`、`/api/nodes/config`、`/api/connectors/config` | 与真正挂载的配置和手动节点对照；不要把凭据的隐藏值当成空密码 |
 | 节点是否已可用 | `/api/nodes`、`/api/nodes?only_available=1` | 核对总数和 `available_nodes`；`prefer_available=1` 只排序，不排除故障节点 |
-| 为什么会选点失败 | `/api/debug`、`/api/routing/status`、`/api/routing/config` | 对照 `connection_diagnostics`、决策与 `dispatcher_ready`，见 [失败分类](docs/routing.md#selection-diagnostics) |
+| 为什么会选点失败 | `/api/debug/summary`、`/api/routing/status`、`/api/routing/config` | 先看协议可用数与 `connection_diagnostics`，再查决策与 `dispatcher_ready`。需要逐节点明细时才取 `/api/debug`，见 [失败分类](docs/routing.md#selection-diagnostics) |
 | 订阅是否真的刷新 | `/api/subscription/status`、`/api/source-sync/status`、`/api/source-sync/source-health` | 检查最近结果、错误、实际来源；[回退](docs/architecture.md#unified-source-architecture) 不等于远端已恢复 |
 | 设备命中哪份策略 | `/api/local-server/status`、`/api/local-server/config`、`/api/local-server/profiles/shared`、`/api/local-server/devices`、`/api/local-server/ip-mappings` | 显式设备、地址映射、共享回退依次核对；共享开关不等于分流器开关 |
 | 是否为网关流量 | `/api/gateway/status` | 另核 TUN、DNS、路由和实际客户端路径，见 [网关回滚](docs/routing.md#transparent-gateway) |

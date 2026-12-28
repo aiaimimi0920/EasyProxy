@@ -66,6 +66,10 @@ func (m *Manager) entry(tag string) (*entry, error) {
 }
 
 func (e *entry) snapshot() Snapshot {
+	return e.snapshotWithTimeline(true)
+}
+
+func (e *entry) snapshotWithTimeline(includeTimeline bool) Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := time.Now()
@@ -80,7 +84,7 @@ func (e *entry) snapshot() Snapshot {
 	}
 
 	var timelineCopy []TimelineEvent
-	if len(e.timeline) > 0 {
+	if includeTimeline && len(e.timeline) > 0 {
 		timelineCopy = make([]TimelineEvent, len(e.timeline))
 		copy(timelineCopy, e.timeline)
 	}

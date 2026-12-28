@@ -16,8 +16,13 @@ import (
 func (p *poolOutbound) pickMemberForDestination(network string, excluded map[string]struct{}, directive *SelectionDirective, destination M.Socksaddr) (*memberState, error) {
 	now := time.Now()
 	candidates := p.getCandidateBuffer()
-	sourceStates := p.sourceSelectionStates()
-	secondaryStates := p.secondarySelectionStates()
+	var sourceStates map[string]monitor.SourceSelectionState
+	var secondaryStates map[string]monitor.SecondarySelectionState
+	// UDP does not apply TCP source exclusions. Defer its scoring hints until
+	// after hard filters, especially when no native UDP protocol is available.
+	if network != N.NetworkUDP {
+		sourceStates, secondaryStates = p.monitor.SelectionStates()
+	}
 
 	p.mu.Lock()
 	if len(p.members) == 0 {
@@ -55,6 +60,9 @@ func (p *poolOutbound) pickMemberForDestination(network string, excluded map[str
 		}
 	}
 
+	if network == N.NetworkUDP && len(candidates) > 1 {
+		sourceStates, secondaryStates = p.monitor.SelectionStates()
+	}
 	member := p.selectTieredMember(candidates, sourceStates, secondaryStates, directive)
 	p.putCandidateBuffer(candidates)
 	if member == nil {
@@ -173,7 +181,7 @@ func (p *poolOutbound) availableMembersLocked(
 			continue
 		}
 		if hasSelectionTiers(directive) && member.entry != nil {
-			snap := member.entry.Snapshot()
+			snap := member.entry.SelectionSnapshot()
 			if snap.InitialCheckDone && !snap.EffectiveAvailable {
 				gate = max(gate, gateHealth)
 				continue
@@ -261,7 +269,7 @@ func (p *poolOutbound) memberMeetsLongLivedPolicy(member *memberState, directive
 	if member == nil || member.entry == nil {
 		return false
 	}
-	snapshot := member.entry.Snapshot()
+	snapshot := member.entry.SelectionSnapshot()
 	if directive != nil && (directive.LongLived.MinUptime > 0 || directive.LongLived.MinSuccessRate > 0) {
 		return monitor.MeetsLongLivedPolicy(snapshot, directive.LongLived.MinUptime, directive.LongLived.MinSuccessRate)
 	}
@@ -381,21 +389,7 @@ func memberSelectionSnapshot(member *memberState) monitor.Snapshot {
 	if member == nil || member.entry == nil {
 		return monitor.Snapshot{AvailabilityScore: 100, LastLatencyMs: -1}
 	}
-	return member.entry.Snapshot()
-}
-
-func (p *poolOutbound) sourceSelectionStates() map[string]monitor.SourceSelectionState {
-	if p == nil || p.monitor == nil {
-		return nil
-	}
-	return p.monitor.SourceSelectionStates()
-}
-
-func (p *poolOutbound) secondarySelectionStates() map[string]monitor.SecondarySelectionState {
-	if p == nil || p.monitor == nil {
-		return nil
-	}
-	return p.monitor.SecondarySelectionStates()
+	return member.entry.SelectionSnapshot()
 }
 
 func (p *poolOutbound) sourceRefForMember(member *memberState) string {

@@ -193,3 +193,12 @@ func (h *EntryHandle) Snapshot() Snapshot {
 	}
 	return h.ref.snapshot()
 }
+
+// SelectionSnapshot uses the same current health and scoring rules as Snapshot
+// without copying the diagnostic event history on each selection attempt.
+func (h *EntryHandle) SelectionSnapshot() Snapshot {
+	if h == nil || h.ref == nil {
+		return Snapshot{}
+	}
+	return h.ref.snapshotWithTimeline(false)
+}

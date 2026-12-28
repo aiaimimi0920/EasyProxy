@@ -157,6 +157,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 	authCooldown := m.upstreamAuthProbeCooldown()
 	var available atomic.Int32
 	var failed atomic.Int32
+	var skipped atomic.Int32
 	quorumCh := make(chan struct{})
 	var quorumOnce sync.Once
 	signalQuorum := func() {
@@ -185,7 +186,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 		for _, task := range tasks {
 			if shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
 				shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now()) {
-				failed.Add(1)
+				skipped.Add(1)
 				continue
 			}
 			select {
@@ -268,6 +269,7 @@ func (m *Manager) ProbeGenerationAtLeast(
 			Completed:  ok + bad,
 			Available:  ok,
 			Failed:     bad,
+			Skipped:    int(skipped.Load()),
 		}
 	}
 

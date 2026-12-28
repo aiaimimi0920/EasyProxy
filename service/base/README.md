@@ -30,11 +30,12 @@
 - `nodes` 是内联节点。`subscriptions` 是订阅 URL 列表，不是代理 URI 列表。只有订阅列表为空时才会读取 `nodes_file`。管理页添加的手动节点保存在 SQLite，默认路径是 `data/data.db`。
 - [出站构建器](internal/builder/node_outbound.go) 识别 `http`、`socks5`、`vless`、`vmess`、`ss` / `shadowsocks`、`trojan`、`hy2` / `hysteria2`、`anytls`、`wireguard` / `wg`。订阅中能解析出一行文本，不代表它一定能构建为可用出站。
 - 重新加载会重读本地文件，不重新下载远程订阅。刷新来源使用独立的 [订阅管理器](internal/subscription/manager_refresh.go)。远端节点和连接器的生命周期见 [架构说明](../../docs/architecture.md#unified-source-architecture)。
+- `GET /api/source-sync/status` 的 `last_manifest_fetch` 记录最近一次清单拉取的尝试数、总耗时（毫秒，含退避）、请求阶段和响应体阶段超时次数；调试摘要也提供这组计数。超时最多重试两次，所有尝试共用 `source_sync.request_timeout`。预算至少 30 秒时，前两次尝试若单次读取响应体阻塞 15 秒会提前让出剩余预算；持续有数据到达的下载仍受原截止时间约束。认证失败或无效 JSON 不重试。
 
 ### 为什么节点没有被选中
 
 1. `GET /api/nodes/config` 看配置节点；`GET /api/nodes` 看运行快照。前者不能证明节点已通过探测。
-2. 未指定探测目标时使用 [内置目标列表](internal/config/config.go)，周期默认 `2h`。初次启动健康检查未达标会警告；重载候选未过门槛可触发回滚。
+2. 未指定探测目标时使用 [内置目标列表](internal/config/config.go)，周期默认 `2h`。认证冷却或黑名单节流跳过的探测单列为 `skipped`，不计入 `failed`。初次启动健康检查未达标会警告；重载候选未过门槛可触发回滚。
 3. 普通池默认 `auto`，`pool.max_retries: 0` 使用默认的两次额外重试，负数才禁用重试。分层选择使用单独的时间和尝试预算。地区、协议、目标冷却和显式固定都可能缩小候选集合，见 [路由说明](../../docs/routing.md)。
 
 ## 构建与发布包

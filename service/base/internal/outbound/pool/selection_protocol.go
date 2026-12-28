@@ -20,7 +20,7 @@ func (p *poolOutbound) memberMatchesRequiredAvailableProtocol(
 	if !matched || member.entry == nil {
 		return false
 	}
-	return member.entry.Snapshot().EffectiveAvailable
+	return member.entry.SelectionSnapshot().EffectiveAvailable
 }
 
 func (p *poolOutbound) preferProtocolCandidates(

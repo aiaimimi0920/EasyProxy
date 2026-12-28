@@ -10,16 +10,22 @@ func (m *Manager) Snapshot() []Snapshot {
 	return m.SnapshotFiltered(false)
 }
 
-// SnapshotFiltered returns a sorted copy of current node states.
-// If onlyAvailable is true, it keeps only nodes that are effectively usable:
-// either probe-confirmed available or recently proven by successful traffic.
-func (m *Manager) SnapshotFiltered(onlyAvailable bool) []Snapshot {
+// Copy the current membership before taking any individual entry locks.
+func (m *Manager) entriesSnapshot() []*entry {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	list := make([]*entry, 0, len(m.nodes))
 	for _, e := range m.nodes {
 		list = append(list, e)
 	}
-	m.mu.RUnlock()
+	return list
+}
+
+// SnapshotFiltered returns a sorted copy of current node states.
+// If onlyAvailable is true, it keeps only nodes that are effectively usable:
+// either probe-confirmed available or recently proven by successful traffic.
+func (m *Manager) SnapshotFiltered(onlyAvailable bool) []Snapshot {
+	list := m.entriesSnapshot()
 	snapshots := make([]Snapshot, 0, len(list))
 	for _, e := range list {
 		snap := e.snapshot()
@@ -54,63 +60,18 @@ func (m *Manager) SnapshotFiltered(onlyAvailable bool) []Snapshot {
 // selection hints so pool schedulers can avoid sources with systemic
 // handshake/auth failures without permanently removing every node.
 func (m *Manager) SourceSelectionStates() map[string]SourceSelectionState {
-	m.mu.RLock()
-	list := make([]*entry, 0, len(m.nodes))
-	for _, e := range m.nodes {
-		list = append(list, e)
-	}
-	m.mu.RUnlock()
-
-	grouped := make(map[string]*SourceSelectionState)
-	for _, e := range list {
-		snap := e.snapshot()
-		sourceRef := strings.TrimSpace(snap.SourceRef)
-		if sourceRef == "" {
-			continue
-		}
-		state, ok := grouped[sourceRef]
-		if !ok {
-			state = &SourceSelectionState{
-				Ref:  sourceRef,
-				Name: strings.TrimSpace(snap.SourceName),
-				Kind: strings.TrimSpace(snap.SourceKind),
-			}
-			grouped[sourceRef] = state
-		}
-		state.TotalNodes++
-		if isEffectiveSnapshot(snap) {
-			state.HealthyNodes++
-		}
-		if structural, reason := classifySourceStructuralFailure(snap); structural {
-			state.StructuralFailures++
-			if state.Reason == "" {
-				state.Reason = reason
-			}
-		}
-	}
-
-	result := make(map[string]SourceSelectionState, len(grouped))
-	for ref, state := range grouped {
-		applySourceSelectionPenalty(state)
-		result[ref] = *state
-	}
-	return result
+	sources := make(map[string]SourceSelectionState)
+	m.collectSelectionStates(sources, nil)
+	return sources
 }
 
 // SourceHealthStates aggregates runtime availability by source_ref so operator
 // tooling can answer questions like total/effective/blacklisted/pending counts
 // for manifest-fed providers such as ZenProxy.
 func (m *Manager) SourceHealthStates() map[string]SourceHealthState {
-	m.mu.RLock()
-	list := make([]*entry, 0, len(m.nodes))
-	for _, e := range m.nodes {
-		list = append(list, e)
-	}
-	m.mu.RUnlock()
-
 	grouped := make(map[string]*SourceHealthState)
-	for _, e := range list {
-		snap := e.snapshot()
+	for _, e := range m.entriesSnapshot() {
+		snap := e.snapshotWithTimeline(false)
 		sourceRef := strings.TrimSpace(snap.SourceRef)
 		if sourceRef == "" {
 			continue
@@ -175,21 +136,55 @@ func (m *Manager) SourceHealthStates() map[string]SourceHealthState {
 // protocol family, node mode, and domain family so the pool can degrade
 // recurrently bad clusters without excluding an otherwise healthy source.
 func (m *Manager) SecondarySelectionStates() map[string]SecondarySelectionState {
-	m.mu.RLock()
-	list := make([]*entry, 0, len(m.nodes))
-	for _, e := range m.nodes {
-		list = append(list, e)
-	}
-	m.mu.RUnlock()
+	secondary := make(map[string]SecondarySelectionState)
+	m.collectSelectionStates(nil, secondary)
+	return secondary
+}
 
-	grouped := make(map[string]*SecondarySelectionState)
-	for _, e := range list {
-		snap := e.snapshot()
+// SelectionStates derives both levels from one fresh read per node. A pool
+// without a monitor has neither source exclusions nor scoring penalties.
+func (m *Manager) SelectionStates() (map[string]SourceSelectionState, map[string]SecondarySelectionState) {
+	if m == nil {
+		return nil, nil
+	}
+	sources := make(map[string]SourceSelectionState)
+	secondary := make(map[string]SecondarySelectionState)
+	m.collectSelectionStates(sources, secondary)
+	return sources, secondary
+}
+
+func (m *Manager) collectSelectionStates(sources map[string]SourceSelectionState, secondary map[string]SecondarySelectionState) {
+	for _, e := range m.entriesSnapshot() {
+		snap := e.snapshotWithTimeline(false)
 		sourceRef := strings.TrimSpace(snap.SourceRef)
 		if sourceRef == "" {
 			continue
 		}
 		structural, reason := classifySourceStructuralFailure(snap)
+		if sources != nil {
+			state, ok := sources[sourceRef]
+			if !ok {
+				state = SourceSelectionState{
+					Ref:  sourceRef,
+					Name: strings.TrimSpace(snap.SourceName),
+					Kind: strings.TrimSpace(snap.SourceKind),
+				}
+			}
+			state.TotalNodes++
+			if snap.EffectiveAvailable {
+				state.HealthyNodes++
+			}
+			if structural {
+				state.StructuralFailures++
+				if state.Reason == "" {
+					state.Reason = reason
+				}
+			}
+			sources[sourceRef] = state
+		}
+		if secondary == nil {
+			continue
+		}
 		dimensions := []struct {
 			name  string
 			value string
@@ -203,9 +198,9 @@ func (m *Manager) SecondarySelectionStates() map[string]SecondarySelectionState 
 				continue
 			}
 			key := SecondarySelectionStateKey(sourceRef, dimension.name, dimension.value)
-			state, ok := grouped[key]
+			state, ok := secondary[key]
 			if !ok {
-				state = &SecondarySelectionState{
+				state = SecondarySelectionState{
 					Key:        key,
 					SourceRef:  sourceRef,
 					SourceName: strings.TrimSpace(snap.SourceName),
@@ -213,10 +208,9 @@ func (m *Manager) SecondarySelectionStates() map[string]SecondarySelectionState 
 					Dimension:  dimension.name,
 					Value:      dimension.value,
 				}
-				grouped[key] = state
 			}
 			state.TotalNodes++
-			if isEffectiveSnapshot(snap) {
+			if snap.EffectiveAvailable {
 				state.HealthyNodes++
 			}
 			if structural {
@@ -225,26 +219,24 @@ func (m *Manager) SecondarySelectionStates() map[string]SecondarySelectionState 
 					state.Reason = reason
 				}
 			}
+			secondary[key] = state
 		}
 	}
 
-	result := make(map[string]SecondarySelectionState, len(grouped))
-	for key, state := range grouped {
-		applySecondarySelectionPenalty(state)
-		result[key] = *state
+	for ref, state := range sources {
+		applySourceSelectionPenalty(&state)
+		sources[ref] = state
 	}
-	return result
+	for key, state := range secondary {
+		applySecondarySelectionPenalty(&state)
+		secondary[key] = state
+	}
 }
 
 // TrafficSummary returns aggregated traffic totals/speeds and per-node speeds.
 // includeNodes controls whether per-node details are returned.
 func (m *Manager) TrafficSummary(includeNodes bool) TrafficSummary {
-	m.mu.RLock()
-	list := make([]*entry, 0, len(m.nodes))
-	for _, e := range m.nodes {
-		list = append(list, e)
-	}
-	m.mu.RUnlock()
+	list := m.entriesSnapshot()
 
 	summary := TrafficSummary{
 		NodeCount: len(list),
@@ -284,7 +276,7 @@ func (m *Manager) TrafficSummary(includeNodes bool) TrafficSummary {
 }
 
 func classifySourceStructuralFailure(snap Snapshot) (bool, string) {
-	if !snap.InitialCheckDone || isEffectiveSnapshot(snap) {
+	if !snap.InitialCheckDone || snap.EffectiveAvailable {
 		return false, ""
 	}
 

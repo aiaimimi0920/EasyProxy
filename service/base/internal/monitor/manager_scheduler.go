@@ -195,12 +195,7 @@ func (m *Manager) probeAllNodes(timeout time.Duration) {
 	generation := m.reloadGen
 	m.mu.RUnlock()
 	summary, err := m.ProbeGeneration(m.ctx, generation, timeout)
-	if err != nil && !errors.Is(err, ErrStaleGeneration) && m.logger != nil {
-		m.logger.Warn("health check failed: ", err)
-	}
-	if m.logger != nil && !errors.Is(err, ErrStaleGeneration) {
-		m.logger.Info("health check completed: ", summary.Available, " available, ", summary.Failed, " failed")
-	}
+	m.reportProbeRound(summary, err, false)
 }
 
 func (m *Manager) runPeriodicProbeRound(
@@ -299,17 +294,25 @@ func (m *Manager) probeAllNodesForGeneration(
 	if !recoveryOnly {
 		m.completeInitialProbeGateForRound(generation, roundID, probeEpoch, gateRev, err)
 	}
-	if recoveryOnly && summary.Total == 0 && err == nil {
+	m.reportProbeRound(summary, err, recoveryOnly)
+}
+
+func (m *Manager) reportProbeRound(summary ProbeSummary, err error, recoveryOnly bool) {
+	if m.logger == nil || errors.Is(err, ErrStaleGeneration) || errors.Is(err, context.Canceled) {
 		return
 	}
-	if err != nil && !errors.Is(err, ErrStaleGeneration) && m.logger != nil {
+	if err != nil {
 		m.logger.Warn("health check failed: ", err)
+		return
 	}
-	if m.logger != nil && !errors.Is(err, ErrStaleGeneration) {
-		if recoveryOnly {
-			m.logger.Info("blacklist health retest completed: ", summary.Available, " healthy probes, ", summary.Failed, " failed")
-		} else {
-			m.logger.Info("health check completed: ", summary.Available, " available, ", summary.Failed, " failed")
-		}
+	// A replaced probe can discard in-flight results without changing the
+	// generation. Don't announce completion of an incomplete round.
+	if summary.Completed+summary.Skipped != summary.Total || (recoveryOnly && summary.Total == 0) {
+		return
+	}
+	if recoveryOnly {
+		m.logger.Info("blacklist health retest completed: ", summary.Available, " healthy probes, ", summary.Failed, " failed, ", summary.Skipped, " skipped")
+	} else {
+		m.logger.Info("health check completed: ", summary.Available, " available, ", summary.Failed, " failed, ", summary.Skipped, " skipped")
 	}
 }

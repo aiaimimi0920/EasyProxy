@@ -34,7 +34,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 	memberTags := make([]string, 0, len(cfg.Nodes))
 	metadata := make(map[string]poolout.MemberMeta)
 	nodeEndpointDomains := make([]string, 0, len(cfg.Nodes))
-	var failedNodes []string
+	var failedPositions []int
 	usedTags := make(map[string]int) // Track tag usage for uniqueness
 	detourSourceRefs := detourSourceRefSet(cfg.Pool.DetourSourceRefs)
 	bootstrapMembers := make([]string, 0, len(cfg.Nodes))
@@ -52,9 +52,9 @@ func Build(cfg *config.Config) (option.Options, error) {
 		var err error
 		geoLookup, err = geoip.New(cfg.GeoIP.DatabasePath)
 		if err != nil {
-			log.Printf("⚠️  GeoIP database load failed: %v (region routing disabled)", err)
+			log.Print("[builder] WARN: GeoIP database load failed (region routing disabled)")
 		} else {
-			log.Printf("✅ GeoIP database loaded: %s", cfg.GeoIP.DatabasePath)
+			log.Print("[builder] GeoIP database loaded")
 		}
 	}
 
@@ -85,8 +85,10 @@ func Build(cfg *config.Config) (option.Options, error) {
 
 		outbound, err := buildNodeOutbound(tag, node.URI, cfg.SkipCertVerify)
 		if err != nil {
-			log.Printf("❌ Failed to build node '%s': %v (skipping)", node.Name, err)
-			failedNodes = append(failedNodes, node.Name)
+			// Parser errors can contain the complete URI, including credentials.
+			if len(failedPositions) < 5 {
+				failedPositions = append(failedPositions, nodeIndex+1)
+			}
 			continue
 		}
 		detourSource := sourceUsesBootstrapDetour(node.SourceRef, detourSourceRefs)
@@ -151,16 +153,14 @@ func Build(cfg *config.Config) (option.Options, error) {
 		geoLookup.Close()
 	}
 
+	if skipped := len(cfg.Nodes) - len(baseOutbounds); skipped > 0 {
+		log.Printf("[builder] WARN: %d/%d nodes failed and were skipped; first positions (1-based)=%v", skipped, len(cfg.Nodes), failedPositions)
+	}
+
 	// Check if we have at least one valid node
 	if len(baseOutbounds) == 0 && !directOnlyTun {
 		return option.Options{}, fmt.Errorf("%w (all %d nodes failed to build)", ErrNoValidNodes, len(cfg.Nodes))
 	}
-
-	// Log summary
-	if len(failedNodes) > 0 {
-		log.Printf("⚠️  %d/%d nodes failed and were skipped: %v", len(failedNodes), len(cfg.Nodes), failedNodes)
-	}
-	log.Printf("✅ Successfully built %d/%d nodes", len(baseOutbounds), len(cfg.Nodes))
 
 	// Log GeoIP region distribution
 	if cfg.GeoIP.Enabled {
@@ -173,13 +173,11 @@ func Build(cfg *config.Config) (option.Options, error) {
 		}
 	}
 
-	// Print proxy links for each node
-	printProxyLinks(cfg, metadata)
-
 	var (
-		inbounds  []option.Inbound
-		outbounds = make([]option.Outbound, len(baseOutbounds))
-		route     option.RouteOptions
+		extraPorts, multiPorts listenerPorts
+		inbounds               []option.Inbound
+		outbounds              = make([]option.Outbound, len(baseOutbounds))
+		route                  option.RouteOptions
 	)
 	copy(outbounds, baseOutbounds)
 	bootstrapOutbound, err := buildBootstrapPool(cfg, bootstrapMembers, bootstrapMetadata, detouredNodes)
@@ -205,16 +203,12 @@ func Build(cfg *config.Config) (option.Options, error) {
 	// port. The pool *outbound* is still built below — the dispatcher dials it
 	// directly with the per-request selection directive — so health checks,
 	// blacklisting, and stats are unchanged.
-	if enablePoolInbound {
-		if !cfg.DispatchOwnsPrimaryInbound() {
-			inbound, err := buildPoolInbound(cfg)
-			if err != nil {
-				return option.Options{}, err
-			}
-			inbounds = append(inbounds, inbound)
-		} else {
-			log.Printf("🧭 dispatch entry takes over %s; plain pool inbound omitted", cfg.DispatchListen())
+	if enablePoolInbound && !cfg.DispatchOwnsPrimaryInbound() {
+		inbound, err := buildPoolInbound(cfg)
+		if err != nil {
+			return option.Options{}, err
 		}
+		inbounds = append(inbounds, inbound)
 	}
 
 	// Smart routing dials the global pool outbound directly. Pure multi-port
@@ -309,7 +303,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 					},
 				},
 			})
-			log.Printf("   Extra listener: :%d [%s] → pool mode: %s", extra.Port, protocol, mode)
+			extraPorts.add(extra.Port)
 		}
 	}
 
@@ -350,6 +344,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 				return option.Options{}, fmt.Errorf("build multi-port inbound for %s: %w", tag, err)
 			}
 			inbounds = append(inbounds, inbound)
+			multiPorts.add(meta.Port)
 			route.Rules = append(route.Rules, option.Rule{
 				Type: C.RuleTypeDefault,
 				DefaultOptions: option.DefaultRule{
@@ -395,5 +390,6 @@ func Build(cfg *config.Config) (option.Options, error) {
 		DNS:          dnsOptions,
 		Experimental: experimental,
 	}
+	logProxySummary(cfg, len(baseOutbounds), extraPorts, multiPorts)
 	return opts, nil
 }

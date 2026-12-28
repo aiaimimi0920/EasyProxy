@@ -2,6 +2,7 @@ import type {
   AuthResponse,
   NodesResponse,
   DebugResponse,
+  DebugSummaryResponse,
   SettingsData,
   SettingsUpdateResponse,
   ConfigNodesResponse,
@@ -225,8 +226,44 @@ export function streamTraffic(
 
 // ---- Debug API ----
 
-export async function fetchDebug(): Promise<DebugResponse> {
-  return request<DebugResponse>('/api/debug')
+const isCount = (value: number) => Number.isSafeInteger(value) && value >= 0
+
+export async function fetchDebug(signal?: AbortSignal): Promise<DebugResponse> {
+  const data = await request<DebugResponse>('/api/debug', { signal, cache: 'no-store' })
+  if (!Array.isArray(data?.nodes) || !isCount(data.total_calls) || !isCount(data.total_success) || !Number.isFinite(data.success_rate)) {
+    throw new Error('节点明细格式无效')
+  }
+  return data
+}
+
+function isCounterMap(value: Record<string, number>) {
+  return value != null && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isCount)
+}
+
+function validSyncSummary(sync: DebugSummaryResponse['source_sync']) {
+  if (sync === undefined) return true
+  const stats = sync?.last_manifest_fetch
+  return stats && typeof sync.enabled === 'boolean' && typeof sync.manifest_healthy === 'boolean'
+    && typeof sync.fallback_active === 'boolean' && typeof sync.last_sync === 'string' && typeof sync.last_success === 'string'
+    && [stats.attempts, stats.elapsed_ms, stats.fetch_timeouts, stats.body_timeouts].every(isCount)
+}
+
+export async function fetchDebugSummary(signal?: AbortSignal): Promise<DebugSummaryResponse> {
+  const data = await request<DebugSummaryResponse>('/api/debug/summary', { signal, cache: 'no-store' })
+  const health = data?.node_health
+  const diag = data?.connection_diagnostics
+  // An incompatible or empty response is not a healthy zero-count snapshot.
+  const validHealth = health && [health.total, health.effective_available, health.pending,
+    health.blacklisted, health.upstream_auth_failed].every(isCount)
+    && [health.by_protocol?.hysteria2, health.by_protocol?.tuic].every(
+      (protocol) => protocol && isCount(protocol.total) && isCount(protocol.effective_available),
+    )
+  const validDiagnostics = diag && [diag.total_failures, diag.cancelled_ignored, diag.retry_attempts, diag.suppressed_logs].every(isCount)
+    && isCounterMap(diag.by_category) && isCounterMap(diag.by_source)
+  if (!validHealth || !validDiagnostics || !validSyncSummary(data.source_sync)) {
+    throw new Error('诊断摘要格式无效')
+  }
+  return data
 }
 
 // ---- Settings API ----

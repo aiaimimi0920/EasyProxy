@@ -61,6 +61,7 @@ func TestFailedManifestRefreshKeepsPublishedConnector(t *testing.T) {
 		t.Fatalf("failed refresh changed the published routes: nodes=%v begins=%d reloads=%d", retained, begins, reloads)
 	}
 	if degraded.ManifestHealthy || degraded.FallbackActive || degraded.LastSuccess != healthy.LastSuccess ||
+		degraded.LastManifestFetch.Attempts != 1 || degraded.LastManifestFetch.BodyTimeouts != 1 ||
 		degraded.ManifestSourceCount != 1 || degraded.ConnectorInstanceCount != 1 ||
 		!strings.Contains(degraded.LastError, "context deadline exceeded") || m.Status().LastError == "" {
 		t.Fatalf("failed refresh did not retain effective counts and report failure: %+v", degraded)
@@ -71,7 +72,7 @@ func TestFailedManifestRefreshKeepsPublishedConnector(t *testing.T) {
 	m.doRefresh()
 	replaced, begins, _, reloads := reloader.snapshot()
 	if len(replaced) != 1 || replaced[0].Name != "Replacement" || begins != 2 || reloads != 2 || len(connector.got) != 0 ||
-		!m.SourceSyncStatus().ManifestHealthy || m.Status().LastError != "" {
+		!m.SourceSyncStatus().ManifestHealthy || m.SourceSyncStatus().LastManifestFetch.BodyTimeouts != 0 || m.Status().LastError != "" {
 		t.Fatalf("a successfully published replacement was not applied: nodes=%v begins=%d reloads=%d status=%+v", replaced, begins, reloads, m.SourceSyncStatus())
 	}
 }
