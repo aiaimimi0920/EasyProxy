@@ -3,6 +3,23 @@ import { authMiddleware } from './modules/auth-middleware.js';
 import { assertPublicNetworkUrl } from './modules/security-utils.js';
 import { parseUsage, quotaEnabled, quotaKey, allowedSource } from './sba-traffic-quota.mjs';
 
+// Eight scheduled guest refresh windows. This bounds evidence age, not provider token lifetime.
+const guestMaxAgeMs = 24 * 60 * 60 * 1000;
+const managedGuest = row => row?.kind === 'proxy_uri' && /^proxy_guest_node_\d+$/.test(row.id) &&
+    row.options?.managed_by === 'easyproxy_guest_sources';
+
+function freshGuest(source, guests, generatedAt) {
+    if (!managedGuest(source)) return true;
+    const row = guests.get(source.id);
+    if (!row || row.enabled !== true || row.probe_status !== 'verified' || row.detected_kind !== 'proxy_uri' ||
+        !row.input || row.input !== source.input || row.url !== row.input || row.probe_input !== row.input) return false;
+    const stamp = row.last_probe_at;
+    if (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(stamp)) return false;
+    const verified = Date.parse(stamp);
+    return Number.isFinite(verified) && new Date(verified).toISOString() === stamp.replace('Z', '.000Z') &&
+        generatedAt >= verified && generatedAt - verified < guestMaxAgeMs;
+}
+
 async function readUsage(source, signal) {
     const url = source.input || source.url;
     try {
@@ -40,7 +57,8 @@ export async function quotaDecisions(env) {
             statuses.push({ id: source.id, ...usage, effectiveEnabled: allowed, checkedAt: new Date().toISOString() });
         }));
     }
-    return { decisions, rawIds, statuses };
+    const guests = new Map(rows.filter(managedGuest).map(row => [row.id, row]));
+    return { decisions, rawIds, statuses, guests };
 }
 
 export async function quotaStatus({ request, env }) {
@@ -59,8 +77,10 @@ export async function filterQuotaManifest(context) {
     try {
         const value = await response.json();
         if (!Array.isArray(value.sources)) throw new Error('manifest');
-        const { decisions, rawIds, statuses } = await quotaDecisions(context.env);
-        value.sources = value.sources.filter(source => allowedSource(source, decisions, rawIds));
+        const { decisions, rawIds, statuses, guests } = await quotaDecisions(context.env);
+        const generatedAt = Date.parse(value.generated_at);
+        value.sources = value.sources.filter(source => allowedSource(source, decisions, rawIds) &&
+            freshGuest(source, guests, generatedAt));
         value.traffic_quota = statuses;
         const headers = new Headers(response.headers);
         headers.delete('Content-Length');

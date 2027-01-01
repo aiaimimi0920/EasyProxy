@@ -20,7 +20,9 @@ func (p *poolOutbound) pickMemberForDestination(network string, excluded map[str
 	var secondaryStates map[string]monitor.SecondarySelectionState
 	// UDP does not apply TCP source exclusions. Defer its scoring hints until
 	// after hard filters, especially when no native UDP protocol is available.
-	if network != N.NetworkUDP {
+	// RequiredTag leaves no competing source: both soft exclusions would
+	// relax back to that same tag. Hard gates still run on every attempt.
+	if network != N.NetworkUDP && (directive == nil || directive.RequiredTag == "") {
 		sourceStates, secondaryStates = p.monitor.SelectionStates()
 	}
 
@@ -145,6 +147,7 @@ func (p *poolOutbound) availableMembersLocked(
 	result := buf[:0]
 	gate := gateEmpty
 	best := relaxSource
+	requireProtocol := directive != nil && directive.RequireAvailablePreferred
 	for _, member := range p.members {
 		if directive != nil && directive.RequiredTag != "" && member.tag != directive.RequiredTag {
 			gate = max(gate, gateTag)
@@ -155,6 +158,13 @@ func (p *poolOutbound) availableMembersLocked(
 			continue
 		}
 		if _, skip := excluded[member.tag]; skip {
+			continue
+		}
+		wrongFamily := requireProtocol && !p.memberMatchesPreferredFamily(member, directive)
+		// Once a UDP member has reached the protocol gate, another wrong
+		// family cannot qualify or advance the failure reason. Until then,
+		// preserve the normal gate order (e.g. all adapters are TCP-only).
+		if wrongFamily && network == N.NetworkUDP && (gate >= gateProtocol || len(result) != 0) {
 			continue
 		}
 		if !p.memberAllowedByDefaultRegionPolicy(member, directive) {
@@ -176,7 +186,7 @@ func (p *poolOutbound) availableMembersLocked(
 			gate = max(gate, gateNetwork)
 			continue
 		}
-		if !p.memberMatchesRequiredAvailableProtocol(member, directive) {
+		if wrongFamily || (requireProtocol && !member.entry.SelectionSnapshot().EffectiveAvailable) {
 			gate = max(gate, gateProtocol)
 			continue
 		}

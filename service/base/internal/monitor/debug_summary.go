@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -24,8 +25,26 @@ type debugSourceSync struct {
 }
 
 type debugProtocolHealth struct {
-	Total              int `json:"total"`
-	EffectiveAvailable int `json:"effective_available"`
+	Total              int            `json:"total"`
+	EffectiveAvailable int            `json:"effective_available"`
+	UnavailableByCause map[string]int `json:"unavailable_by_cause,omitempty"`
+}
+
+// Report exactly one reason per unavailable entry. Quarantine takes priority
+// over later incidental errors, which do not clear an earlier confirmed 407.
+func unavailableCause(s Snapshot) string {
+	switch {
+	case s.UpstreamAuthFailed:
+		return ConnErrorUpstreamAuth
+	case s.Blacklisted:
+		return "blacklisted"
+	case !s.InitialCheckDone:
+		return "pending"
+	case s.LastError == "":
+		return ConnErrorOther
+	default:
+		return ClassifyConnectionError(errors.New(s.LastError))
+	}
 }
 
 type debugNodeHealth struct {
@@ -76,6 +95,11 @@ func (m *Manager) debugNodeHealth() debugNodeHealth {
 		if snap.EffectiveAvailable {
 			protocol.EffectiveAvailable++
 			counts.EffectiveAvailable++
+		} else {
+			if protocol.UnavailableByCause == nil {
+				protocol.UnavailableByCause = make(map[string]int)
+			}
+			protocol.UnavailableByCause[unavailableCause(snap)]++
 		}
 		counts.ByProtocol[family] = protocol
 		if !snap.InitialCheckDone {

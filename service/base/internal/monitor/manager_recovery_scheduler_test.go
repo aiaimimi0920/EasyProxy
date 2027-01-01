@@ -32,7 +32,7 @@ func TestBlacklistRecoveryBatchBoundAndFairness(t *testing.T) {
 	}
 	seen := make(map[string]bool)
 	for round := 0; round < 3; round++ {
-		batch := blacklistRecoveryProbeTasks(recoveryTasks(m), 0, now)
+		batch := recoveryProbeTasks(recoveryTasks(m), 0, now)
 		if len(batch) != blacklistRecoveryProbeBatch {
 			t.Fatalf("round %d has %d tasks, want bounded batch %d", round, len(batch), blacklistRecoveryProbeBatch)
 		}
@@ -44,7 +44,7 @@ func TestBlacklistRecoveryBatchBoundAndFairness(t *testing.T) {
 			task.entry.lastProbeAt = now
 			task.entry.mu.Unlock()
 		}
-		for _, next := range blacklistRecoveryProbeTasks(recoveryTasks(m), 0, now) {
+		for _, next := range recoveryProbeTasks(recoveryTasks(m), 0, now) {
 			if current[next.tag] {
 				t.Fatal("already sampled node bypassed the per-node interval")
 			}
@@ -84,20 +84,20 @@ func TestBlacklistRecoveryTasksRespectIsolationBoundaries(t *testing.T) {
 				m.BeginReload()
 				m.SweepStaleNodes()
 			}
-			batch := blacklistRecoveryProbeTasks(recoveryTasks(m), 0, now)
+			batch := recoveryProbeTasks(recoveryTasks(m), 0, now)
 			if got := len(batch) > 0; got != (kind == "due") {
 				t.Fatalf("recovery eligible=%v for %s", got, kind)
 			}
 		})
 	}
-	if got := blacklistRecoveryProbeTasks(nil, 0, time.Now()); len(got) != 0 {
+	if got := recoveryProbeTasks(nil, 0, time.Now()); len(got) != 0 {
 		t.Fatal("empty pool manufactured a recovery candidate")
 	}
 }
 
 func TestBlacklistRecoverySubsetDoesNotCompleteInitialGate(t *testing.T) {
 	m, _ := recoveryMonitor(t)
-	m.probeAllNodesForGeneration(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, true)
+	m.probeAllNodesForGeneration(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, generationProbeOptions{recoveryOnly: true})
 	m.initialProbeMu.Lock()
 	done := m.initialProbeDone
 	m.initialProbeMu.Unlock()
@@ -123,7 +123,7 @@ func TestFullProbeSupersedesRecoverySubset(t *testing.T) {
 	other := m.Register(NodeInfo{Tag: "healthy"})
 	other.SetProbe(func(context.Context) (time.Duration, error) { return time.Millisecond, nil })
 	other.SetProbeResultHandler(func(ProbeResult) { close(fullResult) })
-	if !m.startBackgroundProbeWithRecovery(time.Second, true) {
+	if !m.startScheduledProbe(time.Second, generationProbeOptions{recoveryOnly: true}) {
 		t.Fatal("recovery round did not start")
 	}
 	<-started
@@ -158,7 +158,7 @@ func TestBlacklistRecoveryDropsReplacedProbe(t *testing.T) {
 		<-finish
 		return time.Millisecond, nil
 	})
-	if !m.startBackgroundProbeWithRecovery(time.Second, true) {
+	if !m.startScheduledProbe(time.Second, generationProbeOptions{recoveryOnly: true}) {
 		t.Fatal("recovery round did not start")
 	}
 	<-started

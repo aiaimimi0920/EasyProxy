@@ -122,6 +122,7 @@ def test_candidate_audit_never_builds_and_requires_actual_image_receipt(tmp_path
         assert evidence["stableUriCount"] == 1 and evidence["invalidUriCount"] == 0
         assert evidence["compatProbeOk"] is evidence["cleanupConfirmed"] is True
     assert len(calls) == 1 and "--build-if-missing" not in calls[0]
+    assert "--confirm-unproven" in calls[0]
     assert calls[0][calls[0].index("--image") + 1] == FIXTURE.image_id
     assert calls[0][calls[0].index("--expected-source-sha") + 1] == FIXTURE.source_sha
     assert state(owner.store)["writer"] is not None

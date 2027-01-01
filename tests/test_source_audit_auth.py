@@ -67,6 +67,59 @@ def test_direct_probe_results_preserve_source_ref():
     assert stable_results[0]["source_ref"] == "manifest:conn_zenproxy_primary"
 
 
+def test_publication_rechecks_only_unproven_direct_successes_with_original_deadline():
+    import time
+    candidates = [{"uri": f"ss://fixture-{n}", "direct_proxy_url": f"http://127.0.0.1:{34000 + n}",
+                   "initial_check_done": n != 1, "available": n != 2, "effective_available": n != 2}
+                  for n in range(4)]
+    policy = {"http_probe_targets": [{"url": x} for x in ("first", "second", "third")]}
+    deadline = time.time() + 15
+    first = [(node, {"ok": idx != 3}) for idx, node in enumerate(candidates)]
+    second = [(candidates[1], {"ok": True}), (candidates[2], {"ok": False})]
+    with patch("scripts.easyproxy_source_audit_probe._probe_candidates", side_effect=[first, second]) as probe:
+        uris, results = discover_directly_usable_nodes(candidates, policy, network_container="audit",
+                                                       deadline=deadline, confirm_unproven=True)
+    assert uris == ["ss://fixture-0", "ss://fixture-1"]
+    assert len(results) == 2 and probe.call_count == 2
+    assert probe.call_args.args[0] == candidates[1:3]
+    assert probe.call_args.args[1]["http_probe_targets"] == [{"url": "second"}, {"url": "first"}]
+    assert len(policy["http_probe_targets"]) == 3 and probe.call_args.args[-1] == deadline
+    with patch("scripts.easyproxy_source_audit_probe._probe_candidates", return_value=first) as probe:
+        uris, _ = discover_directly_usable_nodes(candidates, policy, network_container="audit",
+                                                  deadline=0, confirm_unproven=True)
+    assert uris == ["ss://fixture-0"] and probe.call_count == 1
+
+
+def test_publication_rejects_a_one_hit_proxy_on_loopback(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    hits = []
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(204 if len(hits) == 1 else 403)
+            self.end_headers()
+
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            candidate = {"uri": "ss://fixture", "direct_proxy_url": f"http://127.0.0.1:{server.server_port}"}
+            policy = {"request_timeout_seconds": 2, "http_probe_targets": [
+                {"url": f"http://fixture.invalid/{name}", "expected_status": [204]} for name in ("a", "b")]}
+            assert discover_directly_usable_nodes([candidate], policy, network_container="", confirm_unproven=True) == ([], [])
+            assert hits == ["http://fixture.invalid/a", "http://fixture.invalid/b", "http://fixture.invalid/a"]
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def test_proxy_probe_runs_inside_target_container():
     completed = Mock(returncode=0, stdout="204\n", stderr="")
     policy = {

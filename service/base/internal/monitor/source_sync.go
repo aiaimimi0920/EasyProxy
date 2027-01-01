@@ -5,10 +5,13 @@ import "time"
 // ManifestFetchStats describes the last completed fetch, including backoff.
 // Keep this value free of request, response and error text.
 type ManifestFetchStats struct {
-	Attempts      int   `json:"attempts"`
-	ElapsedMs     int64 `json:"elapsed_ms"`
-	FetchTimeouts int   `json:"fetch_timeouts"`
-	BodyTimeouts  int   `json:"body_timeouts"`
+	Attempts             int   `json:"attempts"`
+	ElapsedMs            int64 `json:"elapsed_ms"`
+	FetchTimeouts        int   `json:"fetch_timeouts"`
+	BodyTimeouts         int   `json:"body_timeouts"`
+	DialTimeouts         int   `json:"dial_timeouts,omitempty"`
+	TLSHandshakeTimeouts int   `json:"tls_handshake_timeouts,omitempty"`
+	HeaderTimeouts       int   `json:"header_timeouts,omitempty"`
 }
 
 // SourceSyncStatus reports the health and current activation state of runtime source sync.

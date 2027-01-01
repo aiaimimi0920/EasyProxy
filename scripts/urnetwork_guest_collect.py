@@ -3,16 +3,21 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import math
 import random
-import re
 import threading
 from typing import Any
 import urllib.parse
 import uuid
 from zoneinfo import available_timezones
+
+if __package__:
+    from .urnetwork_guest_wireguard import parse_wireguard_ini_to_uri
+else:
+    from urnetwork_guest_wireguard import parse_wireguard_ini_to_uri
 
 
 API_BASE_URL = "https://api.bringyour.com"
@@ -53,9 +58,19 @@ class GuestProxyRotator:
         self._locations: list[dict[str, Any]] | None = None
         self._wg_supported_hits = 0
         self._wg_unsupported_hits = 0
+        self._events: Counter[str] = Counter()
         seed = initial_proxies if initial_proxies is not None else [""]
         for raw in seed:
             self.add_proxy(raw)
+
+    def record(self, event: str) -> None:
+        # Internal event names only. No bodies, exception messages, IDs or endpoints.
+        with self._lock:
+            self._events[event] += 1
+
+    def diagnostics(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._events)
 
     def add_proxy(self, proxy_url: str) -> None:
         cleaned = str(proxy_url or "").strip()
@@ -237,90 +252,6 @@ def _build_harvest_upstream_proxy(result: dict[str, Any]) -> str:
     return ""
 
 
-def _split_endpoint(endpoint: str) -> tuple[str, int]:
-    raw = endpoint.strip()
-    if not raw:
-        raise ValueError("wireguard Endpoint is empty")
-    if raw.startswith("["):
-        match = re.fullmatch(r"\[([^\]]+)\]:(\d{1,5})", raw)
-        if not match:
-            raise ValueError("invalid IPv6 wireguard Endpoint")
-        host, port = match.group(1).strip(), int(match.group(2))
-    else:
-        if ":" not in raw:
-            raise ValueError("wireguard Endpoint missing port")
-        host, port_str = raw.rsplit(":", 1)
-        host = host.strip()
-        port = int(port_str.strip())
-    if not host or port <= 0 or port > 65535:
-        raise ValueError("wireguard Endpoint host/port out of range")
-    return host, port
-
-
-def parse_wireguard_ini_to_uri(wg_conf: str, display_name: str) -> tuple[str, str]:
-    text = str(wg_conf or "").strip()
-    if not text:
-        raise ValueError("empty wg_config")
-
-    section = ""
-    interface_fields: dict[str, str] = {}
-    peer_fields: dict[str, str] = {}
-
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith(("#", ";")):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            section = line[1:-1].strip().lower()
-            continue
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        norm_key = key.strip().lower().replace("_", "").replace("-", "")
-        norm_val = value.strip()
-        if section == "interface":
-            interface_fields[norm_key] = norm_val
-        elif section == "peer":
-            peer_fields[norm_key] = norm_val
-
-    private_key = interface_fields.get("privatekey", "")
-    address = interface_fields.get("address", "")
-    mtu = interface_fields.get("mtu", "")
-    public_key = peer_fields.get("publickey", "")
-    preshared_key = peer_fields.get("presharedkey", "")
-    endpoint = peer_fields.get("endpoint", "")
-    reserved = peer_fields.get("reserved", "")
-
-    if not private_key:
-        raise ValueError("wg_config missing Interface.PrivateKey")
-    if not public_key:
-        raise ValueError("wg_config missing Peer.PublicKey")
-    if not endpoint:
-        raise ValueError("wg_config missing Peer.Endpoint")
-
-    host, port = _split_endpoint(endpoint)
-    host_literal = f"[{host}]" if ":" in host else host
-    encoded_priv = urllib.parse.quote(private_key, safe="")
-
-    params: list[tuple[str, str]] = [("publickey", public_key)]
-    if address:
-        cleaned_addrs = ",".join(part.strip() for part in address.split(",") if part.strip())
-        if cleaned_addrs:
-            params.append(("address", cleaned_addrs))
-    if preshared_key:
-        params.append(("presharedkey", preshared_key))
-    if mtu and mtu.isdigit() and 576 <= int(mtu) <= 65535:
-        params.append(("mtu", mtu))
-    if reserved:
-        params.append(("reserved", reserved))
-
-    query = urllib.parse.urlencode(params)
-    fragment = urllib.parse.quote(display_name.strip(), safe="-_.")
-    uri = f"wireguard://{encoded_priv}@{host_literal}:{port}?{query}#{fragment}"
-    dedupe_key = f"wireguard:{host.lower()}:{port}:{private_key}:{public_key}"
-    return uri, dedupe_key
-
-
 def filter_locations(
     locations: list[dict[str, Any]],
     *,
@@ -364,6 +295,39 @@ def _make_session(session_factory: Any, proxy_url: str) -> Any:
     return curl_cffi.Session(**kwargs)
 
 
+def _payload(response: Any, stage: str, rotator: GuestProxyRotator) -> dict[str, Any] | None:
+    status = response.status_code
+    if status != 200:
+        code = status if type(status) is int and 100 <= status <= 599 else "invalid"
+        rotator.record(f"{stage}_http_{code}")
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        rotator.record(f"{stage}_invalid_json")
+        return None
+    if not isinstance(payload, dict):
+        rotator.record(f"{stage}_invalid_payload")
+        return None
+    if payload.get("error"):
+        rotator.record(f"{stage}_rejected")
+        return None
+    return payload
+
+
+def _record_failure(rotator: GuestProxyRotator, stage: str, exc: Exception) -> None:
+    # curl_cffi timeouts use libcurl's CURLE_OPERATION_TIMEDOUT (28).
+    if isinstance(exc, TimeoutError) or getattr(exc, "code", None) == 28:
+        reason = "timeout"
+    elif isinstance(exc, OSError) or hasattr(exc, "code"):
+        reason = "transport"
+    elif isinstance(exc, (TypeError, ValueError, AttributeError, KeyError)):
+        reason = "invalid_data"
+    else:
+        reason = "unexpected"
+    rotator.record(f"{stage}_{reason}")
+
+
 def collect_candidates_batch(
     *,
     count: int,
@@ -385,6 +349,9 @@ def collect_candidates_batch(
         seed_proxies = proxies if proxies is not None else [proxy.strip()]
         rotator = GuestProxyRotator(seed_proxies)
 
+    if not rotator.has_available_capacity():
+        return []
+
     known_lock = threading.Lock()
     known = set(seen_keys or set())
     collected: list[GuestCandidate] = []
@@ -394,15 +361,22 @@ def collect_candidates_batch(
     # Pre-warm provider locations once if not cached (endpoint is unauthenticated).
     if rotator.get_locations() is None:
         init_proxy = proxy.strip() if proxy.strip() else ""
-        session = _make_session(session_factory, init_proxy)
+        try:
+            session = _make_session(session_factory, init_proxy)
+        except Exception as exc:
+            _record_failure(rotator, "session", exc)
+            raise
         try:
             loc_resp = session.get(f"{API_BASE_URL}/network/provider-locations", timeout=15)
-            if loc_resp.status_code == 200:
-                raw_locs = (loc_resp.json() or {}).get("locations") or []
-                if raw_locs:
+            payload = _payload(loc_resp, "prewarm", rotator)
+            if payload is not None:
+                raw_locs = payload.get("locations")
+                if isinstance(raw_locs, list) and raw_locs:
                     rotator.set_locations(raw_locs)
-        except Exception:
-            pass
+                else:
+                    rotator.record("prewarm_no_locations")
+        except Exception as exc:
+            _record_failure(rotator, "prewarm", exc)
         finally:
             close_fn = getattr(session, "close", None)
             if callable(close_fn):
@@ -423,38 +397,47 @@ def collect_candidates_batch(
             return
 
         req_timeout = 14 if chosen_proxy else 20
-        session = _make_session(session_factory, chosen_proxy)
+        session = None
+        stage = "session"
         signed_up = False
         rate_limited = False
         failed = False
         try:
+            session = _make_session(session_factory, chosen_proxy)
+            stage = "signup"
             signup_body, tz, locales = generate_signup_body()
             signup_resp = session.post(f"{API_BASE_URL}/auth/network-create", json=signup_body, timeout=req_timeout)
-            if signup_resp.status_code == 429:
-                rate_limited = True
+            signup_payload = _payload(signup_resp, stage, rotator)
+            if signup_payload is None:
+                rate_limited = signup_resp.status_code == 429
+                failed = not rate_limited
                 return
-            if signup_resp.status_code != 200:
-                failed = True
-                return
-            signup_payload = signup_resp.json() or {}
-            jwt = str(((signup_payload.get("network") or {}).get("by_jwt")) or "").strip()
-            if not jwt:
+            jwt = (signup_payload.get("network") or {}).get("by_jwt")
+            if not isinstance(jwt, str) or not jwt.strip():
+                rotator.record("signup_missing_credential")
                 failed = True
                 return
             signed_up = True
 
-            session.headers["authorization"] = f"Bearer {jwt}"
+            stage = "locations"
+            session.headers["authorization"] = f"Bearer {jwt.strip()}"
             raw_locations = rotator.get_locations()
             if not raw_locations:
                 loc_resp = session.get(f"{API_BASE_URL}/network/provider-locations", timeout=req_timeout)
-                loc_resp.raise_for_status()
-                raw_locations = (loc_resp.json() or {}).get("locations") or []
+                payload = _payload(loc_resp, stage, rotator)
+                if payload is None:
+                    return
+                raw_locations = payload.get("locations")
+                if not isinstance(raw_locations, list) or not raw_locations:
+                    rotator.record("locations_empty")
+                    return
                 rotator.set_locations(raw_locations)
 
             choices = filter_locations(raw_locations, strong_privacy_required=strong_privacy_required, country_codes=country_codes)
             if not choices and country_codes:
                 choices = filter_locations(raw_locations, strong_privacy_required=strong_privacy_required, country_codes=None)
             if not choices:
+                rotator.record("locations_filtered")
                 return
 
             slots = min(CLIENTS_PER_GUEST_NETWORK, max(1, count - len(collected)))
@@ -465,16 +448,17 @@ def collect_candidates_batch(
                 loc = _pick_weighted_location(choices)
                 cc = str(loc.get("country_code") or "XX").strip().upper() or "XX"
                 auth_body = generate_create_auth_body(tz, locales, loc, enable_wg=enable_wg)
+                stage = "auth_client"
                 auth_resp = session.post(f"{API_BASE_URL}/network/auth-client", json=auth_body, timeout=req_timeout)
-                if auth_resp.status_code != 200:
-                    break
-                auth_payload = auth_resp.json() or {}
-                if auth_payload.get("error"):
+                auth_payload = _payload(auth_resp, stage, rotator)
+                if auth_payload is None:
                     break
                 result = auth_payload.get("proxy_config_result") or {}
-                if not result:
+                if not isinstance(result, dict) or not result:
+                    rotator.record("auth_client_missing_config")
                     break
 
+                stage = "config"
                 harvest_proxy = _build_harvest_upstream_proxy(result)
                 if harvest_proxy and not proxy.strip():
                     rotator.add_proxy(harvest_proxy)
@@ -486,6 +470,7 @@ def collect_candidates_batch(
                     wg_conf = str(((result.get("wg_config") or {}).get("config")) or "").strip()
                     rotator.record_wg_support(has_wg_config=bool(wg_conf))
                     if not wg_conf:
+                        rotator.record("config_missing_wg")
                         if https_url:
                             with known_lock:
                                 seq_counter += 1
@@ -500,8 +485,10 @@ def collect_candidates_batch(
                                         fallback_std.append(
                                             GuestCandidate(uri=std_uri, dedupe_key=std_key, enable_wg=False, country_code=cc)
                                         )
+                                    else:
+                                        rotator.record("config_duplicate")
                             except ValueError:
-                                pass
+                                rotator.record("config_invalid_https")
                         break
 
                 with known_lock:
@@ -519,15 +506,19 @@ def collect_candidates_batch(
                             https_url, f"UR-STD-{cc}-{seq}", auth_token=auth_token
                         )
                 except ValueError:
+                    rotator.record("config_invalid_wg" if enable_wg else "config_invalid_https")
                     continue
 
                 with known_lock:
-                    if len(collected) >= count or dedupe_key in known:
+                    if dedupe_key in known:
+                        rotator.record("config_duplicate")
+                        continue
+                    if len(collected) >= count:
                         continue
                     known.add(dedupe_key)
                     collected.append(GuestCandidate(uri=uri, dedupe_key=dedupe_key, enable_wg=enable_wg, country_code=cc))
-        except Exception:
-            # Never echo exception bodies that could include tokens or response text.
+        except Exception as exc:
+            _record_failure(rotator, stage, exc)
             if not signed_up:
                 failed = True
         finally:

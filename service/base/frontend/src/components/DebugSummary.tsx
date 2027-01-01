@@ -3,6 +3,11 @@ import type { DebugSummaryResponse } from '../types'
 const failureLabels = {
   no_healthy_proxy: '无可用代理',
   upstream_auth: '上游鉴权失败',
+  http_forbidden: 'HTTP 403 拒绝访问',
+  http_gateway: 'HTTP 网关错误',
+  tls_handshake: 'TLS 握手失败',
+  bad_handshake: '协议握手失败',
+  dns_lookup: 'DNS 解析失败',
   io_timeout: '读写超时',
   deadline_exceeded: '超过时限',
   dial_refused: '连接被拒绝',
@@ -13,6 +18,39 @@ const failureLabels = {
   canceled: '连接已取消',
   local_closed: '本地连接已关闭',
   other: '其他',
+}
+
+const protocolLabels = {
+  hysteria2: 'Hysteria2', tuic: 'TUIC', http: 'HTTP', https: 'HTTPS', ss: 'SS', vmess: 'VMess',
+  vless: 'VLESS', trojan: 'Trojan', anytls: 'AnyTLS', wireguard: 'WireGuard', socks: 'SOCKS', socks5: 'SOCKS5', other: '其他',
+}
+
+function UnavailableNodes({ protocols }: { protocols: DebugSummaryResponse['node_health']['by_protocol'] }) {
+  const labels = { ...failureLabels, pending: '待检查', blacklisted: '黑名单' }
+  const rows = Object.entries(protocolLabels).flatMap(([key, name]) => {
+    const counts = protocols[key]?.unavailable_by_cause
+    if (!counts) return []
+    const reasons = Object.entries(labels)
+      .filter(([cause]) => counts[cause] > 0)
+      .sort(([a], [b]) => counts[b] - counts[a])
+      .map(([cause, label]) => `${label} ${counts[cause]}`)
+    return reasons.length ? [{ name, reasons }] : []
+  })
+  if (!rows.length) return null
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer font-medium">按协议查看不可用原因</summary>
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 tabular-nums">
+        {rows.map(({ name, reasons }) => (
+          <div key={name} className="contents">
+            <dt className="font-medium">{name}</dt>
+            <dd>{reasons.join(' · ')}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 text-xs text-base-content/65">每个不可用节点只计一次，优先显示隔离状态，其次显示最近错误。HTTP 403 不等于代理鉴权失败。</p>
+    </details>
+  )
 }
 
 function Metric({ label, value }: { label: string; value: number | string }) {
@@ -35,6 +73,11 @@ function ManifestStatus({ sync }: { sync: DebugSummaryResponse['source_sync'] })
   if (!sync.enabled) return <p>清单同步未启用</p>
   const stats = sync.last_manifest_fetch
   if (!stats.attempts) return <p>已启用，暂无清单拉取记录</p>
+  const phases = [
+    stats.dial_timeouts && `拨号 ${stats.dial_timeouts}`,
+    stats.tls_handshake_timeouts && `TLS 握手 ${stats.tls_handshake_timeouts}`,
+    stats.header_timeouts && `等待响应头 ${stats.header_timeouts}`,
+  ].filter(Boolean)
 
   return (
     <>
@@ -52,6 +95,7 @@ function ManifestStatus({ sync }: { sync: DebugSummaryResponse['source_sync'] })
         <Metric label="请求超时" value={stats.fetch_timeouts} />
         <Metric label="读取响应体超时" value={stats.body_timeouts} />
       </dl>
+      {phases.length > 0 && <p>已定位的请求超时：{phases.join(' · ')}</p>}
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-base-content/65">
         <span>最近同步：{syncTime(sync.last_sync)}</span>
         <span>最近成功：{syncTime(sync.last_success)}</span>
@@ -84,6 +128,7 @@ export default function DebugSummary({ data }: { data: DebugSummaryResponse }) {
         <p className="text-xs text-base-content/65">
           {health.total ? '待检查、黑名单和鉴权隔离可能重叠，不能相加。' : '当前节点池为空'}
         </p>
+        <UnavailableNodes protocols={health.by_protocol} />
       </section>
 
       <section className="rounded-xl border border-base-300/60 p-4 space-y-4">

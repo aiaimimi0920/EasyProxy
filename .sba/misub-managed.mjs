@@ -119,12 +119,14 @@ export async function guestSync({ request, env }) {
             Object.keys(body.diff).sort().join(',') !== 'profiles,subscriptions') return response(400, 'INPUT');
         const before = { subscriptions: collection(body.before.subscriptions), profiles: collection(body.before.profiles) };
         const subscriptions = changes(body.diff.subscriptions, guestManaged);
+        if (before.subscriptions.some(row => guestManaged(row.id) && (row.kind !== 'proxy_uri' ||
+            row.options?.managed_by !== 'easyproxy_guest_sources'))) return response(400, 'SCOPE');
         const profiles = changes(body.diff.profiles, () => false);
         const allSources = [...subscriptions.added, ...subscriptions.updated];
         if (allSources.some(row => !guestManaged(row.id) || row.kind !== 'proxy_uri' || row.enabled !== true ||
             row.probe_status !== 'verified' || row.detected_kind !== 'proxy_uri' ||
             row.options?.managed_by !== 'easyproxy_guest_sources' ||
-            !supportedGuestUri(row.input) || row.input !== row.url)) return response(400, 'SCOPE');
+            !supportedGuestUri(row.input) || row.input !== row.url || row.input !== row.probe_input)) return response(400, 'SCOPE');
         if (profiles.removed.length || profiles.added.length + profiles.updated.length !== 1) return response(400, 'SCOPE');
         const target = [...profiles.added, ...profiles.updated][0];
         if (target.customId !== profileId || target.enabled !== true || !Array.isArray(target.manualNodes) ||

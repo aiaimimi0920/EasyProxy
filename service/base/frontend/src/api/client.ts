@@ -246,6 +246,7 @@ function validSyncSummary(sync: DebugSummaryResponse['source_sync']) {
   return stats && typeof sync.enabled === 'boolean' && typeof sync.manifest_healthy === 'boolean'
     && typeof sync.fallback_active === 'boolean' && typeof sync.last_sync === 'string' && typeof sync.last_success === 'string'
     && [stats.attempts, stats.elapsed_ms, stats.fetch_timeouts, stats.body_timeouts].every(isCount)
+    && [stats.dial_timeouts, stats.tls_handshake_timeouts, stats.header_timeouts].every(v => v === undefined || isCount(v))
 }
 
 export async function fetchDebugSummary(signal?: AbortSignal): Promise<DebugSummaryResponse> {
@@ -255,8 +256,9 @@ export async function fetchDebugSummary(signal?: AbortSignal): Promise<DebugSumm
   // An incompatible or empty response is not a healthy zero-count snapshot.
   const validHealth = health && [health.total, health.effective_available, health.pending,
     health.blacklisted, health.upstream_auth_failed].every(isCount)
-    && [health.by_protocol?.hysteria2, health.by_protocol?.tuic].every(
-      (protocol) => protocol && isCount(protocol.total) && isCount(protocol.effective_available),
+    && health.by_protocol?.hysteria2 && health.by_protocol?.tuic && Object.values(health.by_protocol).every(
+      (protocol) => protocol && isCount(protocol.total) && isCount(protocol.effective_available)
+        && (protocol.unavailable_by_cause === undefined || isCounterMap(protocol.unavailable_by_cause)),
     )
   const validDiagnostics = diag && [diag.total_failures, diag.cancelled_ignored, diag.retry_attempts, diag.suppressed_logs].every(isCount)
     && isCounterMap(diag.by_category) && isCounterMap(diag.by_source)

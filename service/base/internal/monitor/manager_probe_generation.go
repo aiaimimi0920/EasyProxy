@@ -17,8 +17,9 @@ type generationProbeTask struct {
 }
 
 type generationProbeOptions struct {
-	background   bool
-	recoveryOnly bool
+	background       bool
+	recoveryOnly     bool
+	periodicInterval time.Duration // only a regular ticker may defer repeated timeouts
 }
 
 // ProbeGeneration synchronously probes only entries registered in generation.
@@ -162,7 +163,7 @@ func (m *Manager) probeGenerationWithOptions(
 	}
 	m.mu.RUnlock()
 	if options.recoveryOnly {
-		tasks = blacklistRecoveryProbeTasks(tasks, generation, time.Now())
+		tasks = recoveryProbeTasks(tasks, generation, time.Now())
 	}
 	sortGenerationProbeTasks(tasks)
 	summary.Total = len(tasks)
@@ -182,11 +183,13 @@ func (m *Manager) probeGenerationWithOptions(
 	var available atomic.Int32
 	var failed atomic.Int32
 	failures := probeFailureLog{logger: m.logger}
+	var recoveredFamilies sync.Map
 	var scheduleErr error
 scheduling:
 	for _, task := range tasks {
 		if options.background && (shouldSkipAuthFailedBackgroundProbe(task.entry, generation, time.Now(), authCooldown) ||
-			shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now())) {
+			shouldSkipBlacklistedBackgroundProbe(task.entry, generation, time.Now()) ||
+			(options.periodicInterval > 0 && task.entry.deferTimeoutProbe(probeEpoch, options.periodicInterval, time.Now(), &recoveredFamilies))) {
 			summary.Skipped++
 			continue
 		}
@@ -233,6 +236,9 @@ scheduling:
 				failures.record(probeErr)
 			} else {
 				available.Add(1)
+				if options.periodicInterval > 0 {
+					task.entry.noteHealthyFamily(&recoveredFamilies)
+				}
 			}
 		}(task)
 	}
@@ -303,6 +309,15 @@ func (m *Manager) applyProbeResult(
 	entry.lastProbeAt = now
 	entry.initialCheckDone = true
 	entry.eventSeq++
+	if errors.Is(probeErr, context.DeadlineExceeded) && !errors.Is(probeErr, errMixedProbe) {
+		if entry.timeoutEpoch != probeEpoch {
+			entry.probeTimeouts = 0
+		}
+		entry.timeoutEpoch = probeEpoch
+		entry.probeTimeouts++
+	} else {
+		entry.probeTimeouts = 0
+	}
 	if probeErr != nil {
 		errText := probeErr.Error()
 		entry.failure++
@@ -372,6 +387,8 @@ func runProbeWithTimeout(parent context.Context, timeout time.Duration, probe pr
 	timeout = normalizeNodeProbeTimeout(timeout)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	progress := new(ProbeProgress)
+	ctx = context.WithValue(ctx, probeProgressKey{}, progress)
 
 	type probeResult struct {
 		latency time.Duration
@@ -388,8 +405,14 @@ func runProbeWithTimeout(parent context.Context, timeout time.Duration, probe pr
 
 	select {
 	case result := <-resultCh:
+		if result.err == context.DeadlineExceeded {
+			return 0, progress.deadlineError()
+		}
 		return result.latency, result.err
 	case <-ctx.Done():
+		if ctx.Err() == context.DeadlineExceeded {
+			return 0, progress.deadlineError()
+		}
 		return 0, ctx.Err()
 	}
 }

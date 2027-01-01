@@ -59,6 +59,7 @@ func (m *Manager) StartPeriodicHealthCheck(interval, timeout time.Duration) {
 	recoveryTicker := time.NewTicker(BlacklistRecoveryProbeInterval)
 	go func() {
 		defer recoveryTicker.Stop()
+		currentInterval := interval
 		for {
 			select {
 			case <-m.ctx.Done():
@@ -68,6 +69,7 @@ func (m *Manager) StartPeriodicHealthCheck(interval, timeout time.Duration) {
 					newInterval = 2 * time.Hour
 				}
 				// 重置 ticker
+				currentInterval = newInterval
 				m.healthMu.Lock()
 				m.healthInterval = newInterval
 				if m.healthTicker != nil {
@@ -80,9 +82,9 @@ func (m *Manager) StartPeriodicHealthCheck(interval, timeout time.Duration) {
 					m.logger.Info("periodic health check interval updated: ", newInterval)
 				}
 			case <-ticker.C:
-				m.startBackgroundProbe(timeout)
+				m.startScheduledProbe(timeout, generationProbeOptions{periodicInterval: currentInterval})
 			case <-recoveryTicker.C:
-				m.startBackgroundProbeWithRecovery(timeout, true)
+				m.startScheduledProbe(timeout, generationProbeOptions{recoveryOnly: true})
 			}
 		}
 	}()
@@ -122,10 +124,10 @@ func (m *Manager) RequestProbeAllOnce(timeout time.Duration) {
 }
 
 func (m *Manager) startBackgroundProbe(timeout time.Duration) bool {
-	return m.startBackgroundProbeWithRecovery(timeout, false)
+	return m.startScheduledProbe(timeout, generationProbeOptions{})
 }
 
-func (m *Manager) startBackgroundProbeWithRecovery(timeout time.Duration, recoveryOnly bool) bool {
+func (m *Manager) startScheduledProbe(timeout time.Duration, options generationProbeOptions) bool {
 	m.probeRoundMu.Lock()
 	defer m.probeRoundMu.Unlock()
 	if exclusive := m.exclusive; exclusive != nil {
@@ -156,7 +158,7 @@ func (m *Manager) startBackgroundProbeWithRecovery(timeout time.Duration, recove
 			m.clearActiveRoundLocked(active)
 		default:
 			if active.generation == generation && active.probeEpoch == probeEpoch &&
-				(!active.recoveryOnly || recoveryOnly) {
+				(!active.recoveryOnly || options.recoveryOnly) {
 				return false
 			}
 			m.invalidateActiveRoundLocked(active)
@@ -174,14 +176,14 @@ func (m *Manager) startBackgroundProbeWithRecovery(timeout time.Duration, recove
 	}
 	roundCtx, cancel := context.WithCancel(parent)
 	round := &periodicProbeRound{
-		id:           m.nextRoundID.Add(1),
-		generation:   generation,
-		probeEpoch:   probeEpoch,
-		probeSeq:     m.nextProbeSeq.Add(1),
-		gateRev:      m.currentInitialProbeRev(),
-		cancel:       cancel,
-		done:         make(chan struct{}),
-		recoveryOnly: recoveryOnly,
+		id:                     m.nextRoundID.Add(1),
+		generation:             generation,
+		probeEpoch:             probeEpoch,
+		probeSeq:               m.nextProbeSeq.Add(1),
+		gateRev:                m.currentInitialProbeRev(),
+		cancel:                 cancel,
+		done:                   make(chan struct{}),
+		generationProbeOptions: options,
 	}
 	m.setActiveRoundLocked(round)
 	m.probeRound = round
@@ -221,7 +223,7 @@ func (m *Manager) runPeriodicProbeRound(
 		round.probeSeq,
 		round.gateRev,
 		timeout,
-		round.recoveryOnly,
+		round.generationProbeOptions,
 	)
 }
 
@@ -285,16 +287,22 @@ func (m *Manager) probeAllNodesForGeneration(
 	probeSeq uint64,
 	gateRev uint64,
 	timeout time.Duration,
-	recoveryOnly bool,
+	options generationProbeOptions,
 ) {
-	summary, err := m.probeGenerationWithOptions(ctx, generation, roundID, probeEpoch, probeSeq, timeout, generationProbeOptions{
-		background: true, recoveryOnly: recoveryOnly,
-	})
+	options.background = true
+	if options.periodicInterval > 0 {
+		m.initialProbeMu.Lock()
+		if !m.initialProbeDone || m.initialProbeRev != gateRev {
+			options.periodicInterval = 0
+		}
+		m.initialProbeMu.Unlock()
+	}
+	summary, err := m.probeGenerationWithOptions(ctx, generation, roundID, probeEpoch, probeSeq, timeout, options)
 	// A bounded recovery subset is never proof that the full initial round ran.
-	if !recoveryOnly {
+	if !options.recoveryOnly {
 		m.completeInitialProbeGateForRound(generation, roundID, probeEpoch, gateRev, err)
 	}
-	m.reportProbeRound(summary, err, recoveryOnly)
+	m.reportProbeRound(summary, err, options.recoveryOnly)
 }
 
 func (m *Manager) reportProbeRound(summary ProbeSummary, err error, recoveryOnly bool) {
@@ -311,7 +319,7 @@ func (m *Manager) reportProbeRound(summary ProbeSummary, err error, recoveryOnly
 		return
 	}
 	if recoveryOnly {
-		m.logger.Info("blacklist health retest completed: ", summary.Available, " healthy probes, ", summary.Failed, " failed, ", summary.Skipped, " skipped")
+		m.logger.Info("recovery health retest completed: ", summary.Available, " healthy probes, ", summary.Failed, " failed, ", summary.Skipped, " skipped")
 	} else {
 		m.logger.Info("health check completed: ", summary.Available, " available, ", summary.Failed, " failed, ", summary.Skipped, " skipped")
 	}

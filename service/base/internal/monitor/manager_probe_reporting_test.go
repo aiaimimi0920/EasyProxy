@@ -51,7 +51,7 @@ func TestProbeSchedulerReportsOnlyActiveRound(t *testing.T) {
 				defer cancel()
 			}
 			if kind != "startup-canceled" {
-				m.probeAllNodesForGeneration(ctx, generation, 0, epoch, m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, kind == "recovery-canceled")
+				m.probeAllNodesForGeneration(ctx, generation, 0, epoch, m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, generationProbeOptions{recoveryOnly: kind == "recovery-canceled"})
 			}
 			if len(log.infos) != 0 || h.Snapshot().FailureCount != 0 {
 				t.Fatalf("invalid round completion or node failure: infos=%v warnings=%v", log.infos, log.lines)
@@ -81,7 +81,7 @@ func TestProbeCooldownSkipsAreNotFailures(t *testing.T) {
 	m.Register(NodeInfo{Tag: "timeout"}).SetProbe(func(context.Context) (time.Duration, error) { return 0, context.DeadlineExceeded })
 	var log probeRoundRecorder
 	m.SetLogger(&log)
-	m.probeAllNodesForGeneration(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, false)
+	m.probeAllNodesForGeneration(context.Background(), 0, 0, m.probeEpoch.Load(), m.nextProbeSeq.Add(1), m.currentInitialProbeRev(), time.Second, generationProbeOptions{})
 	if len(log.infos) != 1 || log.infos[0] != "health check completed: 1 available, 1 failed, 2 skipped" {
 		t.Fatalf("unexpected round report: %v", log.infos)
 	}

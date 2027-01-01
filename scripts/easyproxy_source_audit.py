@@ -251,6 +251,7 @@ def main() -> int:
                 policy,
                 network_container=container_name,
                 deadline=direct_deadline,
+                confirm_unproven=args.confirm_unproven,
             )
             node_probe_ns += time.monotonic_ns() - probe_start
             stable_source_refs = {

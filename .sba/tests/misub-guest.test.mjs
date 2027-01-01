@@ -180,6 +180,24 @@ test('guestSync adds HTTP+TLS and WireGuard guest nodes while preserving agg run
     assert.deepEqual(db.profiles.get('aggregator_global').manualNodes, [aggNode.id, g1.id, g2.id, echConn.id, zenConn.id]);
 });
 
+test('guestSync cannot replace or delete a manual source with a guest-shaped ID', async () => {
+    const guest = guestRow(1, 'http://fixture.invalid:443');
+    const manual = { ...guest, options: {} };
+    const profile = { id: 'aggregator_global', customId: 'aggregator-global', enabled: true, subscriptions: [], manualNodes: [guest.id] };
+    for (const remove of [false, true]) {
+        const { env } = createMemoryEnv([manual], [profile]);
+        const request = new Request('https://misub.invalid/api/sba/guest-sync', {
+            method: 'POST', headers: { Origin: 'https://misub.invalid', Cookie: 'fixture-auth' },
+            body: JSON.stringify({ operationId: '1'.repeat(32), sourceSha: 'a'.repeat(40),
+                before: { subscriptions: [manual], profiles: [profile] }, diff: {
+                    subscriptions: { added: [], updated: remove ? [] : [guest], removed: remove ? [guest.id] : [] },
+                    profiles: { added: [], updated: [{ ...profile, manualNodes: remove ? [] : [guest.id] }], removed: [] },
+                } }),
+        });
+        assert.equal((await guestSync({ request, env })).status, 400);
+    }
+});
+
 test('guestSync rejects tampering with non-guest nodes, unverified nodes, or concurrent edits', async () => {
     const aggNode = { id: 'proxy_runtime_node_1', kind: 'proxy_uri', enabled: true, input: 'trojan://agg@192.0.2.1:443#agg', url: 'trojan://agg@192.0.2.1:443#agg' };
     const baseProfile = {

@@ -21,6 +21,7 @@ import (
 const maxProbeFallbackReserve = 5 * time.Second
 
 func httpProbeTargetContext(ctx context.Context, conn net.Conn, target monitor.ProbeTargetSpec, skipCertVerify ...bool) (time.Duration, error) {
+	ctx, progress := monitor.WithProbeProgress(ctx)
 	stopContextInterrupt := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
 	})
@@ -43,6 +44,7 @@ func httpProbeTargetContext(ctx context.Context, conn net.Conn, target monitor.P
 			ServerName:         serverName,
 			InsecureSkipVerify: insecure,
 		})
+		progress.Mark(monitor.ProbeTLS)
 		if err := tlsConn.Handshake(); err != nil {
 			return 0, fmt.Errorf("tls handshake: %w", err)
 		}
@@ -55,22 +57,23 @@ func httpProbeTargetContext(ctx context.Context, conn net.Conn, target monitor.P
 	}
 	req := fmt.Sprintf("HEAD %s HTTP/1.1\r\nHost: %s\r\nConnection: keep-alive\r\nUser-Agent: EasyProxy-URLTest/1.0\r\nAccept: */*\r\n\r\n", path, hostHeader)
 	reader := bufio.NewReader(probeConn)
+	progress.Mark(monitor.ProbeHTTP)
 	firstDuration, firstStatus, err := performHTTPProbeRequest(ctx, probeConn, reader, req)
 	if err != nil {
 		return 0, err
 	}
-	if firstStatus == 407 {
-		return 0, validateProbeStatus(target, firstStatus)
+	// A warm request measures latency; it must not hide a refusal or consume
+	// the remaining budget of an already rejected target.
+	if err := validateProbeStatus(target, firstStatus); err != nil {
+		return 0, err
 	}
+	progress.Mark(monitor.ProbeWarmHTTP)
 	secondDuration, secondStatus, secondErr := performHTTPProbeRequest(ctx, probeConn, reader, req)
 	if secondErr == nil {
 		if err := validateProbeStatus(target, secondStatus); err != nil {
 			return 0, err
 		}
 		return secondDuration, nil
-	}
-	if err := validateProbeStatus(target, firstStatus); err != nil {
-		return 0, err
 	}
 	return firstDuration, nil
 }
@@ -327,6 +330,7 @@ func connectHTTPProxy(ctx context.Context, conn net.Conn, target monitor.ProbeTa
 }
 
 func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAddress string, targets []monitor.ProbeTargetSpec) (time.Duration, error) {
+	ctx, progress := monitor.WithProbeProgress(ctx)
 	var errs []string
 	for index, target := range targets {
 		if err := ctx.Err(); err != nil {
@@ -335,14 +339,18 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 		}
 		targetCtx, cancel := nextProbeTargetContext(ctx, len(targets)-index)
 		start := time.Now()
+		progress.Mark(monitor.ProbeLocalDial)
 		conn, err := dialContextTCP(targetCtx, proxyAddress)
 		if err != nil {
+			progress.Failed(err)
 			cancel()
 			errs = append(errs, fmt.Sprintf("%s proxy dial: %v", probeTargetLabel(target), err))
 			continue
 		}
+		progress.Mark(monitor.ProbeConnect)
 		err = connectHTTPProxy(targetCtx, conn, target)
 		if err != nil {
+			progress.Failed(err)
 			conn.Close()
 			cancel()
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
@@ -363,15 +371,17 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, err
 			}
+			progress.Failed(err)
 			errs = append(errs, fmt.Sprintf("%s proxy probe: %v", probeTargetLabel(target), err))
 			continue
 		}
 		return duration, nil
 	}
-	return 0, E.New("all proxy probe targets failed: ", strings.Join(errs, " | "))
+	return 0, progress.Failure(ctx, "all proxy probe targets failed: "+strings.Join(errs, " | "))
 }
 
 func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Outbound, targets []monitor.ProbeTargetSpec) (time.Duration, error) {
+	ctx, progress := monitor.WithProbeProgress(ctx)
 	var errs []string
 	for index, target := range targets {
 		if err := ctx.Err(); err != nil {
@@ -380,12 +390,14 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 		}
 		targetCtx, cancel := nextProbeTargetContext(ctx, len(targets)-index)
 		start := time.Now()
+		progress.Mark(monitor.ProbeDial)
 		conn, err := outbound.DialContext(targetCtx, N.NetworkTCP, target.Dst)
 		if err != nil {
 			cancel()
 			if classified := upstreamProxyError(outbound, err); errors.Is(classified, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, classified
 			}
+			progress.Failed(err)
 			errs = append(errs, fmt.Sprintf("%s dial: %v", probeTargetLabel(target), err))
 			continue
 		}
@@ -401,10 +413,11 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 			if errors.Is(err, monitor.ErrUpstreamAuthenticationRequired) {
 				return 0, err
 			}
+			progress.Failed(err)
 			errs = append(errs, fmt.Sprintf("%s probe: %v", probeTargetLabel(target), err))
 			continue
 		}
 		return duration, nil
 	}
-	return 0, E.New("all probe targets failed: ", strings.Join(errs, " | "))
+	return 0, progress.Failure(ctx, "all probe targets failed: "+strings.Join(errs, " | "))
 }

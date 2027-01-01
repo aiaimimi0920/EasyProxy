@@ -96,7 +96,7 @@ export interface DebugSummaryResponse {
     pending: number
     blacklisted: number
     upstream_auth_failed: number
-    by_protocol: Record<string, AvailabilityCounts>
+    by_protocol: Record<string, AvailabilityCounts & { unavailable_by_cause?: Record<string, number> }>
   }
   connection_diagnostics: {
     total_failures: number
@@ -118,6 +118,9 @@ export interface DebugSummaryResponse {
       elapsed_ms: number
       fetch_timeouts: number
       body_timeouts: number
+      dial_timeouts?: number
+      tls_handshake_timeouts?: number
+      header_timeouts?: number
     }
   }
 }

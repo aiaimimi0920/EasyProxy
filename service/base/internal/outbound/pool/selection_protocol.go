@@ -2,25 +2,17 @@ package pool
 
 import "strings"
 
-func (p *poolOutbound) memberMatchesRequiredAvailableProtocol(
+func (p *poolOutbound) memberMatchesPreferredFamily(
 	member *memberState,
 	directive *SelectionDirective,
 ) bool {
-	if directive == nil || !directive.RequireAvailablePreferred {
-		return true
-	}
 	family := strings.ToLower(strings.TrimSpace(p.options.Metadata[member.tag].ProtocolFamily))
-	matched := false
 	for _, preferred := range directive.PreferredProtocolFamilies {
 		if family == strings.ToLower(strings.TrimSpace(preferred)) {
-			matched = true
-			break
+			return true
 		}
 	}
-	if !matched || member.entry == nil {
-		return false
-	}
-	return member.entry.SelectionSnapshot().EffectiveAvailable
+	return false
 }
 
 func (p *poolOutbound) preferProtocolCandidates(

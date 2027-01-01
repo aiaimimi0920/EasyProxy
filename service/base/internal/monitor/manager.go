@@ -276,6 +276,8 @@ type entry struct {
 	lastProbeOK        time.Time
 	lastProbe          time.Duration
 	lastProbeSeq       uint64
+	timeoutEpoch       uint64
+	probeTimeouts      int
 	trafficSuccess     int64
 	active             atomic.Int32
 	totalUpload        atomic.Int64
@@ -303,14 +305,14 @@ type entry struct {
 }
 
 type periodicProbeRound struct {
-	id           uint64
-	generation   Generation
-	probeEpoch   uint64
-	probeSeq     uint64
-	gateRev      uint64
-	cancel       context.CancelFunc
-	done         chan struct{}
-	recoveryOnly bool
+	id         uint64
+	generation Generation
+	probeEpoch uint64
+	probeSeq   uint64
+	gateRev    uint64
+	cancel     context.CancelFunc
+	done       chan struct{}
+	generationProbeOptions
 }
 
 // Manager aggregates all node states for the UI/API.

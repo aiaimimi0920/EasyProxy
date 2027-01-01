@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -71,16 +72,29 @@ def is_managed(source):
     return source.get('kind') == 'subscription' and source.get('options', {}).get('managed_by') == 'aggregator_sync'
 
 
+def validate_discovery_export(remote):
+    # A 200 response can also carry a provider error object instead of a URL map.
+    if not isinstance(remote, dict):
+        raise RuntimeError('Invalid discovery export; refuse cleanup')
+    for key in remote:
+        try:
+            parsed = urlsplit(key)
+            if parsed.scheme in ('http', 'https') and parsed.hostname and not any(c.isspace() for c in key):
+                continue
+        except ValueError:
+            pass
+        raise RuntimeError('Invalid discovery export; refuse cleanup')
+
+
 def classify_response(response):
     # 拦截、限流、服务器故障、TLS/DNS 异常不能证明订阅已退役。
-    if response.status_code in (404, 410):
-        return 'unavailable'
-    if response.status_code != 200:
+    if response.status_code not in (200, 404, 410):
         return 'unknown'
     text = response.text[:200000].lstrip().lower()
-    if any(word in text for word in ('cf-chl-', 'captcha', 'challenge-platform', 'just a moment', 'access denied')):
+    if ((getattr(response, 'headers', {}) or {}).get('cf-mitigated') == 'challenge'
+            or any(word in text for word in ('cf-chl-', 'captcha', 'challenge-platform', 'just a moment', 'access denied'))):
         return 'unknown'
-    if text.startswith(('<!doctype html', '<html')):
+    if response.status_code in (404, 410) or text.startswith(('<!doctype html', '<html')):
         return 'unavailable'
     return 'audit'
 
@@ -192,11 +206,14 @@ def audit_nodes(url, args):
 def probe_source(source, session, args):
     url = source.get('input') or source.get('url')
     outcomes = []
+    failures = []
     for attempt in range(2):
         try:
             response = session.get(url, headers={'User-Agent': 'clash.meta'}, timeout=25)
             outcome = classify_response(response)
+            evidence = 'link'
             if outcome == 'audit':
+                evidence = 'nodes'
                 outcome = audit_nodes(url, args)
                 if outcome == 'unavailable':
                     # 审核宿主机断网时不能把所有订阅一起判死。
@@ -205,12 +222,16 @@ def probe_source(source, session, args):
                         outcome = 'unknown'
         except requests.RequestException:
             outcome = 'unknown'
+        if outcome == 'unavailable':
+            failures.append(evidence)
         outcomes.append(outcome)
         if outcome == 'healthy':
             return 'healthy', outcomes
         if attempt == 0:
             time.sleep(3)
-    return ('unavailable' if outcomes == ['unavailable', 'unavailable'] else 'unknown'), outcomes
+    # A missing response and a failed proxy probe do not corroborate each other.
+    confirmed = len(failures) == 2 and failures[0] == failures[1]
+    return ('unavailable' if confirmed else 'unknown'), outcomes
 
 
 def build_patch(data, verdicts, remove_ech_profile=False):
@@ -257,7 +278,8 @@ def main():
     stage('management-login')
     r = admin.post(base + '/api/login', json={'password': password}, timeout=30)
     r.raise_for_status()
-    assert r.json().get('success') is True
+    if r.json().get('success') is not True:
+        raise RuntimeError('management login failed')
 
     def get_data():
         r = admin.get(base + '/api/data', timeout=30); r.raise_for_status(); return r.json()
@@ -272,10 +294,11 @@ def main():
     stage('discovery-read')
     remote = public.get(discovery_url, timeout=30); remote.raise_for_status()
     remote = remote.json()
-    assert isinstance(remote, dict), 'Invalid discovery export; refuse cleanup'
+    validate_discovery_export(remote)
+    # An empty export is not proof that every enabled source disappeared.
+    check_missing = bool(remote) and not args.only_disabled and sync.get('autoDisableMissing', True)
     candidates = [x for x in data['misubs'] if is_managed(x)
-                  and (x.get('enabled') is False or (not args.only_disabled and sync.get('autoDisableMissing', True)
-                       and (x.get('input') or x.get('url')) not in remote))]
+                  and (x.get('enabled') is False or (check_missing and (x.get('input') or x.get('url')) not in remote))]
     verdicts, evidence = {}, []
     for source in candidates:
         stage('source-probe')
@@ -289,20 +312,26 @@ def main():
     if args.apply and any(patch[k][field] for k in patch for field in patch[k]):
         stage('concurrency-check')
         current = get_data()
-        assert current['misubs'] == data['misubs'] and current['profiles'] == data['profiles'], 'Concurrent edit; refuse stale patch'
+        if current['misubs'] != data['misubs'] or current['profiles'] != data['profiles']:
+            raise RuntimeError('Concurrent edit; refuse stale patch')
         # 删除独立 ECH 组之前必须确认 global 仍引用同一个受管 ECH 来源。
         if patch['profiles']['removed']:
             global_profile = next(p for p in data['profiles'] if p.get('customId') == 'aggregator-global')
-            assert any(x.startswith('conn_ech_workers_pref_') for x in global_profile.get('manualNodes', []))
+            if not any(x.startswith('conn_ech_workers_pref_') for x in global_profile.get('manualNodes', [])):
+                raise RuntimeError('Missing global ECH connector')
         stage('patch-apply')
         r = admin.post(base + '/api/misubs', json={'diff': patch}, timeout=90)
-        r.raise_for_status(); assert r.json().get('success') is True
+        r.raise_for_status()
+        if r.json().get('success') is not True:
+            raise RuntimeError('maintenance patch failed')
         stage('patch-verify')
         after = get_data()
-        assert not set(patch['subscriptions']['removed']).intersection(x['id'] for x in after['misubs'])
-        assert not set(patch['profiles']['removed']).intersection(x['id'] for x in after['profiles'])
+        if (set(patch['subscriptions']['removed']).intersection(x['id'] for x in after['misubs'])
+                or set(patch['profiles']['removed']).intersection(x['id'] for x in after['profiles'])):
+            raise RuntimeError('maintenance removal not confirmed')
         before_connectors = {x['id']: x for x in data['misubs'] if x.get('kind') == 'connector'}
-        assert before_connectors == {x['id']: x for x in after['misubs'] if x.get('kind') == 'connector'}
+        if before_connectors != {x['id']: x for x in after['misubs'] if x.get('kind') == 'connector'}:
+            raise RuntimeError('connector drift')
     print(json.dumps({'applied': args.apply, 'deleted_sources': patch['subscriptions']['removed'],
                       'reactivated_sources': [x['id'] for x in patch['subscriptions']['updated']],
                       'deleted_profiles': patch['profiles']['removed'], 'checked': len(evidence)}))

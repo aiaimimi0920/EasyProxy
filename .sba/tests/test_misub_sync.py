@@ -1,5 +1,6 @@
 """真实 Requests wire；仅本机合成 MiSub，不接触生产或输出节点/凭据。"""
 import copy
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -101,7 +102,8 @@ def wire(monkeypatch):
             sources = [row for row in record["data"]["subscriptions"] if row["id"] in profile["manualNodes"]]
             if record["mode"] == "wrong-manifest":
                 sources = sources[:-1]
-            self.respond({"success": True, "profile": profile, "sources": sources})
+            self.respond({"success": True, "profile": profile, "sources": sources,
+                          "generated_at": datetime.now(timezone.utc).isoformat()})
 
     class Server(ThreadingHTTPServer):
         def handle_error(self, *_args):
@@ -259,6 +261,7 @@ def test_custom_public_origins_never_receive_management_secrets_even_after_dns_d
 
 
 def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_profile(wire):
+    verified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     guest_std = {
         "id": "proxy_guest_node_1",
         "kind": "proxy_uri",
@@ -270,7 +273,7 @@ def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_prof
         "url": "http://tok1@proxy.example.com:443?security=tls&sni=proxy.example.com#UR-STD-US-1",
         "probe_status": "verified",
         "detected_kind": "proxy_uri",
-        "last_probe_at": "guest-audit-1",
+        "last_probe_at": verified,
         "probe_message": "Verified by shared EasyProxy runtime audit.",
         "probe_input": "http://tok1@proxy.example.com:443?security=tls&sni=proxy.example.com#UR-STD-US-1",
         "options": {"managed_by": "easyproxy_guest_sources", "source_role": "guest_effective_proxy", "sync_managed": True},
@@ -286,7 +289,7 @@ def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_prof
         "url": "wireguard://privKey@198.51.100.8:51820?address=10.66.0.2%2F32&publickey=pubKey#UR-WG-DE-1",
         "probe_status": "verified",
         "detected_kind": "proxy_uri",
-        "last_probe_at": "guest-audit-1",
+        "last_probe_at": verified,
         "probe_message": "Verified by shared EasyProxy runtime audit.",
         "probe_input": "wireguard://privKey@198.51.100.8:51820?address=10.66.0.2%2F32&publickey=pubKey#UR-WG-DE-1",
         "options": {"managed_by": "easyproxy_guest_sources", "source_role": "guest_effective_proxy", "sync_managed": True},
@@ -306,3 +309,21 @@ def test_aggregator_sync_preserves_verified_guest_partition_nodes_in_global_prof
     }
     assert next(row for row in wire["data"]["subscriptions"] if row["id"] == "proxy_guest_node_1") == guest_std
     assert next(row for row in wire["data"]["subscriptions"] if row["id"] == "proxy_guest_node_2") == guest_wg
+
+
+def test_guest_age_uses_manifest_instant_and_never_excuses_missing_fresh_nodes():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    guest = {"id": "proxy_guest_node_1", "kind": "proxy_uri", "enabled": True, "probe_status": "verified",
+             "detected_kind": "proxy_uri", "options": {"managed_by": "easyproxy_guest_sources"},
+             "input": "http://fixture.invalid:443", "url": "http://fixture.invalid:443", "probe_input": "http://fixture.invalid:443"}
+    manual = {**guest, "id": "manual"}
+    manifest = {"generated_at": now.isoformat().replace("+00:00", "Z")}
+    for age in (0, 86399, 86400, 86401, -1, None):
+        guest["last_probe_at"] = (now - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ") if age is not None else "guest-legacy"
+        expected = {row["id"]: row for row in (guest, manual)}
+        result = sync.quota_filtered_expected(expected, {"subscriptions": []}, manifest)
+        assert (guest["id"] in result) == (age in (0, 86399))
+        assert manual["id"] in result
+    guest["last_probe_at"] = manifest["generated_at"]
+    with pytest.raises(sync.MiSubError, match="MANIFEST_UNKNOWN"):
+        sync.quota_filtered_expected(expected, {"subscriptions": []}, {"generated_at": "2000-01-01T00:00:00Z"})

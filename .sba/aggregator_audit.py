@@ -92,7 +92,7 @@ def audit_candidate(owner: Coordinator, permit: Permit, candidate: Candidate, pu
     run_audit([sys.executable, str(root / "scripts/easyproxy_source_audit.py"), "--audit-id", "sba-" + permit.operation_id,
           "--subscription", url, "--output-path", str(summary), "--artifact-dir", str(output / "runtime"),
           "--docker-network-name", "", "--image", image.image_id, "--expected-image-id", image.image_id,
-          "--expected-source-sha", image.source_sha, "--scenario-timeout-seconds", str(scenario_timeout)],
+          "--expected-source-sha", image.source_sha, "--confirm-unproven", "--scenario-timeout-seconds", str(scenario_timeout)],
          output, env, lifecycle=lifecycle, timeout=audit_timeout)
     try:
         require(summary.is_file() and not summary.is_symlink() and summary.stat().st_size <= 16 * 1024 * 1024, "AUDIT_RESULT")

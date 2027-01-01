@@ -3,6 +3,9 @@ package pool
 import (
 	"context"
 	"testing"
+	"time"
+
+	"easy_proxies/internal/monitor"
 )
 
 func TestRequiredTagIsConsumedBeforeNodeBootstrapDial(t *testing.T) {
@@ -23,6 +26,31 @@ func TestRequiredTagIsConsumedBeforeNodeBootstrapDial(t *testing.T) {
 	ordinary := context.Background()
 	if memberDialContext(ordinary) != ordinary {
 		t.Fatal("ordinary requests changed")
+	}
+}
+
+func TestRequiredTagChecksLiveHealthWithoutSourceRanking(t *testing.T) {
+	p := newSelectionTestPool(t, 3)
+	want := p.members[2]
+	d := &SelectionDirective{RequiredTag: want.tag}
+	check := func(expected *memberState) {
+		t.Helper()
+		got, err := p.pickMember("tcp", nil, d)
+		if got != expected || (err == nil) != (expected != nil) {
+			t.Fatalf("strict selection = %v, %v; want %v", got, err, expected)
+		}
+	}
+	check(want)
+	d.RequiredNodeFingerprint = "mismatch"
+	check(nil)
+	d.RequiredNodeFingerprint = ""
+	want.entry.RecordFailure(monitor.ErrUpstreamAuthenticationRequired, "")
+	check(nil)
+	want.entry.RecordSuccessWithLatency(time.Millisecond)
+	check(want)
+	diag := p.monitor.ConnectionDiagnostics()
+	if diag.TotalFailures != 2 || diag.BySource["pool_select_tcp_auth"] != 1 || diag.BySource["pool_select_tcp_fingerprint"] != 1 {
+		t.Fatalf("strict gate diagnostics = %+v", diag.BySource)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,11 +14,44 @@ import (
 	"time"
 
 	"easy_proxies/internal/config"
+	"easy_proxies/internal/monitor"
 )
 
 type manifestReadFunc func([]byte) (int, error)
 
 func (f manifestReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+type phaseTimeout string
+
+func (e phaseTimeout) Error() string { return string(e) }
+func (phaseTimeout) Timeout() bool   { return true }
+func (phaseTimeout) Temporary() bool { return true }
+
+func TestManifestTimeoutPhaseAndInsufficientBudget(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  monitor.ManifestFetchStats
+	}{
+		{&net.OpError{Op: "dial", Err: context.DeadlineExceeded}, monitor.ManifestFetchStats{DialTimeouts: 1}},
+		{phaseTimeout("net/http: TLS handshake timeout"), monitor.ManifestFetchStats{TLSHandshakeTimeouts: 1}},
+		{phaseTimeout("net/http: timeout awaiting response headers"), monitor.ManifestFetchStats{HeaderTimeouts: 1}},
+		{phaseTimeout("http2: timeout awaiting response headers"), monitor.ManifestFetchStats{HeaderTimeouts: 1}},
+		{phaseTimeout("private-net/http: TLS handshake timeout"), monitor.ManifestFetchStats{}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := &config.Config{SourceSync: config.SourceSyncConfig{ManifestURL: "https://manifest.invalid/private", RequestTimeout: time.Second}}
+			log := &capturedConnectorLogger{}
+			m := &Manager{ctx: context.Background(), logger: log, httpClient: &http.Client{Transport: connectorRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, tc.cause
+			})}}
+			_, stats, err := m.fetchManifestSources(cfg)
+			tc.want.Attempts, tc.want.FetchTimeouts = 1, 1
+			if !errors.Is(err, tc.cause) || stats != tc.want || len(log.lines) != 0 || strings.Contains(err.Error(), "private") {
+				t.Fatalf("unnecessary retry or wrong phase: stats=%+v err=%v logs=%v", stats, err, log.lines)
+			}
+		})
+	}
+}
 
 func TestManifestBodyProgressBudget(t *testing.T) {
 	for _, mode := range []string{"stalled-twice", "stalled-after-fetch-timeout", "always-stalled", "slow-progress", "cancel"} {

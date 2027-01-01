@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -151,8 +152,27 @@ def _guest_verified_ids(sources: list[dict], existing_profile: dict | None, runt
     return ordered
 
 
+def _fresh_guest(row: dict, generated_at: str) -> bool:
+    # Use the same manifest instant as Pages, even when the quota checks span the cutoff.
+    stamp = row.get("last_probe_at")
+    if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+        return False
+    try:
+        verified = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    try:
+        generated = datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
+        require(abs(datetime.now(timezone.utc) - generated) <= timedelta(minutes=5), "MANIFEST_UNKNOWN")
+    except (AttributeError, TypeError, ValueError):
+        raise MiSubError("EASYPROXY_SBA_MISUB_MANIFEST_UNKNOWN") from None
+    return (row.get("probe_input") == row.get("input") and row.get("probe_status") == "verified"
+            and row.get("detected_kind") == "proxy_uri" and row.get("url") == row.get("input")
+            and timedelta(0) <= generated - verified < timedelta(hours=24))
+
+
 def quota_filtered_expected(expected: dict, baseline: dict, manifest: dict) -> dict:
-    """配额过滤只能减去有明确来源标记且本次报告停用的节点。"""
+    """按生产 manifest 的同一时刻复核 Guest 时效和带来源标记的 Runtime 配额。"""
     guarded = {row["id"]: row for row in baseline["subscriptions"] if row.get("kind") == "subscription"
                and (row.get("options") or {}).get("trafficQuota", {}).get("enabled") is True}
     statuses = manifest.get("traffic_quota", [] if not guarded else None)
@@ -166,6 +186,9 @@ def quota_filtered_expected(expected: dict, baseline: dict, manifest: dict) -> d
         require(row["effectiveEnabled"] == (row["status"] == "available"), "QUOTA_UNKNOWN")
         allowed[hashlib.sha256(row["id"].encode("utf-8")).hexdigest()] = row["effectiveEnabled"]
     def retained(row):
+        if (row.get("kind") == "proxy_uri" and re.fullmatch(r"proxy_guest_node_[0-9]+", row["id"])
+                and (row.get("options") or {}).get("managed_by") == "easyproxy_guest_sources"):
+            return _fresh_guest(row, manifest.get("generated_at"))
         if row.get("kind") != "proxy_uri" or re.fullmatch(r"proxy_runtime_node_\d+", row["id"]) is None or (
                 row.get("options") or {}).get("managed_by") != "easyproxy_runtime_sources":
             return True

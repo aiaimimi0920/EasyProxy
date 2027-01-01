@@ -30,6 +30,27 @@ def owner(tmp_path):
     return AuditContainer("easyproxy-source-audit-fixture", IMAGE, SOURCE, "fixture", tmp_path / "cleanup.json")
 
 
+@pytest.mark.parametrize("change, reason", [
+    ({}, "EXIT_DIRECT"), ({"failure_stage": "management-ready"}, "EXIT_MANAGEMENT"),
+    ({"failure_stage": "direct-probe private"}, "PROCESS_EXIT"), ({"failure_stage": []}, "PROCESS_EXIT"),
+    ({"audit_id": "other"}, "PROCESS_EXIT"), ({"validated_image": "other"}, "PROCESS_EXIT"),
+    ({"container_name": "other"}, "PROCESS_EXIT"),
+])
+def test_nonzero_exit_reports_only_bound_stage(tmp_path, change, reason):
+    from diagnostics import phase, StageError
+    value = owner(tmp_path)
+    summary = tmp_path / "audit.private.json"
+    assert audit_runner._exit_reason(tmp_path, value) == "PROCESS_EXIT"
+    summary.write_bytes(b'{"failure_stage":"private",')
+    assert audit_runner._exit_reason(tmp_path, value) == "PROCESS_EXIT"
+    body = {"audit_id": value.operation, "validated_image": IMAGE, "container_name": value.name,
+            "failure_stage": "direct-probe", "error": "private", **change}
+    summary.write_text(json.dumps(body), encoding="utf8")
+    with pytest.raises(StageError) as caught, phase("AUDIT"):
+        raise audit_runner.AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_" + audit_runner._exit_reason(tmp_path, value))
+    assert str(caught.value) == f"EASYPROXY_SBA_AUDIT_{reason}_UNKNOWN"
+
+
 def row(value):
     return {"Id": ID, "Name": "/" + value.name, "Image": IMAGE,
             "Config": {"Labels": {"easyproxy.audit.source": SOURCE, "easyproxy.audit.operation": "fixture"}}}

@@ -61,6 +61,21 @@ func BenchmarkPickMemberForDestination500(b *testing.B) {
 			}
 		}
 	})
+	for _, tag := range []string{"node-0499", "missing"} {
+		d := &SelectionDirective{RequiredTag: tag}
+		b.Run("TCPRequired/"+tag, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				member, err := p.pickMemberForDestination("tcp", nil, d, destination)
+				if tag == "missing" {
+					if err == nil || member != nil {
+						b.Fatal("missing tag did not fail closed")
+					}
+				} else if err != nil || member != p.members[499] {
+					b.Fatalf("unexpected strict selection: %v, %v", member, err)
+				}
+			}
+		})
+	}
 	directive := &SelectionDirective{
 		PreferredProtocolFamilies: []string{"hysteria2", "tuic"},
 		RequireAvailablePreferred: true,
@@ -73,4 +88,31 @@ func BenchmarkPickMemberForDestination500(b *testing.B) {
 			}
 		}
 	})
+	// Many production adapters return an existing network slice. Include a
+	// sparse pool with down native nodes without charging for the test fake.
+	out := &fixedNetworkOutbound{networks: []string{"tcp", "udp"}}
+	for i, member := range p.members {
+		member.outbound = out
+		if i%125 == 0 {
+			meta := p.options.Metadata[member.tag]
+			meta.ProtocolFamily = "hysteria2"
+			p.options.Metadata[member.tag] = meta
+			member.entry.MarkInitialCheckDone(false)
+		}
+	}
+	b.Run("UDPNativeDown", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			member, err := p.pickMemberForDestination("udp", nil, directive, destination)
+			if err == nil || member != nil {
+				b.Fatalf("unexpected UDP selection: %v, %v", member, err)
+			}
+		}
+	})
 }
+
+type fixedNetworkOutbound struct {
+	failingOutbound
+	networks []string
+}
+
+func (o *fixedNetworkOutbound) Network() []string { return o.networks }

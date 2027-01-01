@@ -17,6 +17,26 @@ class AuditStoppedError(ArtifactError):
     """审计失败，但进程组已终止且准确审计容器已确认不存在。"""
 
 
+def _exit_reason(output: Path, lifecycle) -> str:
+    """Only project a known stage from this child. Never forward private logs."""
+    from cloudflare_http import decode_object
+    from diagnostics import AUDIT_EXIT_STAGES
+
+    default = "PROCESS_EXIT"
+    summary = output / "audit.private.json"
+    try:
+        if summary.is_symlink() or not summary.is_file() or summary.stat().st_size > 16 * 1024 * 1024:
+            return default
+        body = decode_object(summary.read_bytes(), require)
+    except (OSError, ArtifactError):
+        return default
+    stage = body.get("failure_stage")
+    if (type(stage) is str and body.get("audit_id") == lifecycle.operation
+            and body.get("validated_image") == lifecycle.image_id and body.get("container_name") == lifecycle.name):
+        return AUDIT_EXIT_STAGES.get(stage, default)
+    return default
+
+
 @contextmanager
 def _defer_sigalrm():
     """在已设短超时的进程组终止与单次容器清理期间暂缓 SIGALRM，避免清理中途抛出 OSError。"""
@@ -133,4 +153,6 @@ def run_audit(args: list[str], output: Path, env: dict, *, lifecycle, timeout: i
             lifecycle.assert_absent()
         except (OSError, RuntimeError, subprocess.SubprocessError):
             raise ArtifactError("EASYPROXY_SBA_ARTIFACT_AUDIT_CLEANUP_UNKNOWN") from None
+    if failure == "PROCESS_EXIT":
+        failure = _exit_reason(output, lifecycle)
     raise AuditStoppedError("EASYPROXY_SBA_ARTIFACT_AUDIT_" + failure)

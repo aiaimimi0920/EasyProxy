@@ -52,6 +52,7 @@ func TestDebugSummaryAuthenticatedBoundedAndAnonymous(t *testing.T) {
 	bad := mgr.Register(NodeInfo{Tag: "private-bad", ProtocolFamily: "hysteria2"})
 	bad.RecordSuccessWithLatency(time.Millisecond)
 	bad.RecordFailure(ErrUpstreamAuthenticationRequired, "private-target.invalid:443")
+	bad.RecordFailure(errors.New("private-later-failure"), "private-target.invalid:443")
 	blacklisted := mgr.Register(NodeInfo{Tag: "private-blacklisted", ProtocolFamily: "tuic"})
 	blacklisted.RecordSuccessWithLatency(time.Millisecond)
 	blacklisted.Blacklist(time.Now().Add(time.Hour))
@@ -80,7 +81,9 @@ func TestDebugSummaryAuthenticatedBoundedAndAnonymous(t *testing.T) {
 	}
 	h := got.NodeHealth
 	if h.Total != 629 || h.EffectiveAvailable != 1 || h.Pending != 626 || h.Blacklisted != 1 || h.UpstreamAuthFailed != 1 ||
-		h.ByProtocol["hysteria2"] != (debugProtocolHealth{Total: 2, EffectiveAvailable: 1}) || h.ByProtocol["tuic"].Total != 1 || h.ByProtocol["other"].Total != 626 {
+		h.ByProtocol["hysteria2"].Total != 2 || h.ByProtocol["hysteria2"].EffectiveAvailable != 1 ||
+		h.ByProtocol["hysteria2"].UnavailableByCause[ConnErrorUpstreamAuth] != 1 || h.ByProtocol["tuic"].UnavailableByCause["blacklisted"] != 1 ||
+		h.ByProtocol["other"].UnavailableByCause["pending"] != 626 {
 		t.Fatalf("health: %+v", h)
 	}
 	d := got.ConnectionDiagnostics

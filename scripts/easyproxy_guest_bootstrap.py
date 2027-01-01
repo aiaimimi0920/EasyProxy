@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import random
@@ -86,12 +87,15 @@ def bootstrap_collect_proxies(
 ) -> Iterator[list[str]]:
     """Yield upstream HTTP proxy URLs for URnetwork signup rotation, cleaning up any helper container."""
     if explicit_proxy.strip():
+        print(json.dumps({"stage": "guest-bootstrap", "result": "configured"}), flush=True)
         yield [explicit_proxy.strip()]
         return
 
     seed_uris = fetch_manifest_bootstrap_uris(pages_origin, manifest_token)
     effective_image = image.strip()
     if not seed_uris or not effective_image or not shutil.which("docker") or not docker_image_exists(effective_image):
+        result = "no_manifest_seeds" if not seed_uris else "helper_unavailable"
+        print(json.dumps({"stage": "guest-bootstrap", "result": result}), flush=True)
         yield [""]
         return
 
@@ -101,7 +105,8 @@ def bootstrap_collect_proxies(
     data_dir = work / "data"
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     container_name = f"easyproxy-guest-bootstrap-{secrets.token_hex(6)}"
-    try:
+
+    def start() -> tuple[list[str], str]:
         policy = load_policy()
         mgmt_port = get_free_port()
         pool_port = get_free_port()
@@ -149,8 +154,7 @@ def bootstrap_collect_proxies(
 
         started = subprocess.run(docker_cmd, capture_output=True, text=True, timeout=30, check=False)
         if started.returncode != 0:
-            yield [""]
-            return
+            return [""], "startup_failed"
 
         base_url = f"http://127.0.0.1:{mgmt_port}"
         wait_management_ready(base_url, 25, mgmt_password, container_name=container_name)
@@ -170,9 +174,17 @@ def bootstrap_collect_proxies(
                     if proxy_urls:
                         break
             time.sleep(1.5)
-        yield [""] + proxy_urls
-    except Exception:
-        yield [""]
+        return [""] + proxy_urls, "ready" if proxy_urls else "no_listeners"
+
+    try:
+        try:
+            proxies, result = start()
+        except Exception:
+            proxies, result = [""], "setup_error"
+        print(json.dumps({"stage": "guest-bootstrap", "result": result}), flush=True)
+        # Only setup may fall back. Never intercept an audit/collection exception
+        # thrown into the generator by the caller, or yield a second time.
+        yield proxies
     finally:
         stop_container(container_name)
         config_path.unlink(missing_ok=True)

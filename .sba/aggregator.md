@@ -34,9 +34,30 @@ manifest 仍旧，必须报告 UNKNOWN 并保留 writer，后续不得重放或�
 只读消费者应以 manifest 指向的 immutable release 及其摘要为一致性依据。
 
 调度日志中的 `EASYPROXY_SBA_AUDIT_<分类>_UNKNOWN` 只定位失败环节，例如 `CANDIDATE_READBACK`
-指候选回读，`PROCESS_EXIT` 指子进程非零退出，`PROCESS_TIMEOUT` 指等待超时；`TERMINATION` 或
+指候选回读，`PROCESS_EXIT` 指子进程非零退出且无法细分，`PROCESS_TIMEOUT` 指等待超时；`TERMINATION` 或
 `CLEANUP` 表示不能确认终止或清理。旧版或无法安全分类的错误仍为 `EASYPROXY_SBA_AUDIT_UNKNOWN`。
+子进程非零退出且已确认终止和容器不存在时，若失败摘要与本次审计 ID、镜像及容器名匹配，
+`EXIT_MANAGEMENT`、`EXIT_DISCOVERY`、`EXIT_DIRECT`、`EXIT_POOL`、`EXIT_LEASE` 等标明退出时所在阶段。
+它们不是节点质量结论；`EXIT_CLEANUP` 仅表示子进程在清理阶段失败，区别于最终清理状态未知。
 错误码不是当前 writer 的状态，也不授权重试；仍须核对协调记录。不会公开审计日志、订阅 URL 或响应正文。
+
+## 节点质量与 Guest 验证时效
+
+Aggregator 和 Guest 发布审计启用 `--confirm-unproven`。初检已完成且 `available` 和
+`effective_available` 都为真的节点，仍须通过本轮独立端口直连。其余候选首次直连成功后，
+须在同一截止时间内再次成功；第二次优先换探测目标，允许回退，不要求所有目标都通。
+不放宽黑名单、上游认证失败、租约实测和发布跌幅门禁。云端通过不保证 NAS 本地可达。
+
+Guest 独立任务计划每 3 小时运行。先看 `guest-bootstrap` 的准备结果、`guest-collection` 的
+`capacity_exhausted` 和分阶段事件计数。`signup_http_429` 等仅在收到对应状态时记录，
+`*_timeout`、`*_invalid_json`、`*_rejected` 分别表示超时、响应解码失败、业务拒绝；
+事件数不是去重节点数。`no_candidates` 表示没有候选送审，`audit_rejected` 表示送审后零入选。
+日志 `guest-audit` 只记录轮次和送审数量，
+`guest-replenishment` 记录采集、淘汰、回退与入选数量。零入选不覆盖旧池。
+生产 MiSub manifest 只下发验证未满 24 小时、输入与探测记录一致的受管 Guest。
+`last_probe_at` 取本轮开始的 UTC 时间，写入重试不续期；旧摘要、非法或未来时间均不算有效证据。
+24 小时是八个计划刷新周期，不是供应商凭据的有效期。过滤不删除 D1 行或修改手工开关；
+重新审计写入后恢复下发。NAS 在下次成功同步并应用后生效，失败保留旧池的语义不变。
 
 ## 业务阶段与差异刷新
 

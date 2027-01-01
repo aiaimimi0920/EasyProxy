@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+
+	"easy_proxies/internal/monitor"
 )
 
 // Logs and both refresh status fields use Error(). Never render a URL error
@@ -17,6 +19,33 @@ type manifestIOError struct {
 }
 
 func (e *manifestIOError) Unwrap() error { return e.cause }
+
+// Only emit fixed labels. A URL error can contain credentials in its outer
+// message; match the exact transport errors, not substrings of a request URL.
+func recordManifestTimeout(stats *monitor.ManifestFetchStats, err error) string {
+	var ioErr *manifestIOError
+	if errors.As(err, &ioErr) && ioErr.stage == "decode manifest" {
+		stats.BodyTimeouts++
+		return "body"
+	}
+	stats.FetchTimeouts++
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		stats.DialTimeouts++
+		return "dial"
+	}
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
+		switch cause.Error() {
+		case "net/http: TLS handshake timeout":
+			stats.TLSHandshakeTimeouts++
+			return "tls_handshake"
+		case "net/http: timeout awaiting response headers", "http2: timeout awaiting response headers":
+			stats.HeaderTimeouts++
+			return "response_headers"
+		}
+	}
+	return "fetch"
+}
 
 func (e *manifestIOError) Error() string {
 	var networkErr net.Error

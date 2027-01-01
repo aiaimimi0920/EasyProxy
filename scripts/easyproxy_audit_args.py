@@ -35,6 +35,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--require-fallback-active", action="store_true")
     parser.add_argument("--require-connector-instance-count", type=int, default=0)
     parser.add_argument("--require-stable-node-proxies", type=int, default=1)
+    parser.add_argument("--confirm-unproven", action="store_true",
+                        help="Recheck direct successes without a successful runtime health check before publication")
     parser.add_argument("--keep-artifacts", action="store_true")
     parser.add_argument("--skip-cleanup", action="store_true")
     parser.add_argument("--maintenance-state-owner", default="")

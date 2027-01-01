@@ -25,6 +25,11 @@ const (
 	ConnErrorReset            = "conn_reset"
 	ConnErrorEOF              = "early_eof"
 	ConnErrorUpstreamAuth     = "upstream_auth"
+	ConnErrorHTTPForbidden    = "http_forbidden"
+	ConnErrorHTTPGateway      = "http_gateway"
+	ConnErrorTLSHandshake     = "tls_handshake"
+	ConnErrorBadHandshake     = "bad_handshake"
+	ConnErrorDNSLookup        = "dns_lookup"
 	ConnErrorNoHealthyProxy   = "no_healthy_proxy"
 	ConnErrorOther            = "other"
 
@@ -85,9 +90,30 @@ func ClassifyConnectionError(err error) string {
 		return ConnErrorReset
 	case strings.Contains(lower, "no healthy proxy") || strings.Contains(lower, "no healthy udp proxy"):
 		return ConnErrorNoHealthyProxy
+	case strings.Contains(lower, "tls handshake"), strings.Contains(lower, "remote error: tls:"), strings.Contains(lower, "x509:"):
+		return ConnErrorTLSHandshake
+	case strings.Contains(lower, "bad handshake"):
+		return ConnErrorBadHandshake
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "server misbehaving"):
+		return ConnErrorDNSLookup
+	// sing CONNECT errors and flattened multi-target probe failures. These
+	// are diagnostic labels only; only the typed 407 triggers quarantine.
+	case hasHTTPFailureStatus(lower, "403"):
+		return ConnErrorHTTPForbidden
+	case hasHTTPFailureStatus(lower, "502"), hasHTTPFailureStatus(lower, "503"), hasHTTPFailureStatus(lower, "504"):
+		return ConnErrorHTTPGateway
 	default:
 		return ConnErrorOther
 	}
+}
+
+func hasHTTPFailureStatus(text, status string) bool {
+	for _, prefix := range []string{"unexpected status: ", "unexpected connect status ", "unexpected http status "} {
+		if _, tail, ok := strings.Cut(text, prefix+status); ok && (tail == "" || tail[0] == ' ') {
+			return true
+		}
+	}
+	return false
 }
 
 // IsNormalCancellation reports whether the caller's parent context was canceled

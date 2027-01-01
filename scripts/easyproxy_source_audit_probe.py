@@ -379,12 +379,45 @@ def discover_directly_usable_nodes(
     network_container: str,
     max_workers: int = 48,
     deadline: float | None = None,
+    confirm_unproven: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not candidates:
         return [], []
 
     stable_uris: list[str] = []
     stable_results: list[dict[str, Any]] = []
+    results = _probe_candidates(candidates, policy, network_container, max_workers, deadline)
+    passed = [(node, result) for node, result in results if result.get("ok") is True and node.get("uri")]
+    if confirm_unproven:
+        # An initial health success plus a direct connection already gives two signals.
+        # Otherwise require a second connection on this same listener, within the original budget.
+        pending, proven = [], []
+        for node, result in passed:
+            if all(node.get(key) is True for key in ("initial_check_done", "available", "effective_available")):
+                proven.append((node, result))
+            else:
+                pending.append(node)
+        passed = proven
+        if pending:
+            retry_policy = dict(policy)
+            limit = max(1, int(policy.get("direct_probe_max_targets", 2)))
+            targets = (policy.get("http_probe_targets") or [])[:limit]
+            retry_policy["http_probe_targets"] = list(reversed(targets))
+            if deadline is None or time.time() < deadline:
+                checked = _probe_candidates(pending, retry_policy, network_container, max_workers, deadline)
+                passed.extend((node, result) for node, result in checked if result.get("ok") is True)
+
+    for candidate, probe_result in passed:
+        uri = str(candidate.get("uri") or "").strip()
+        if not uri:
+            continue
+        stable_uris.append(uri)
+        stable_results.append(_stable_result(candidate, uri, probe_result))
+    stable_results.sort(key=lambda item: (int(item.get("last_latency_ms") or 1_000_000), str(item.get("tag") or "")))
+    return sorted(set(stable_uris)), stable_results
+
+
+def _probe_candidates(candidates, policy, network_container, max_workers, deadline):
     retries = max(1, int(policy.get("direct_probe_retries", 1)))
     retry_delay = max(0, int(policy.get("direct_probe_retry_delay_seconds", 1)))
 
@@ -461,34 +494,25 @@ def discover_directly_usable_nodes(
                     probe_result = {"ok": False, "attempts": [], "error": str(exc)}
                 results_by_candidate.append((candidate, probe_result))
 
-    for candidate, probe_result in results_by_candidate:
-        if not probe_result.get("ok"):
-            continue
-        uri = str(candidate.get("uri") or "").strip()
-        if not uri:
-            continue
-        stable_uris.append(uri)
-        stable_results.append(
-            {
-                "tag": str(candidate.get("tag") or ""),
-                "name": str(candidate.get("name") or ""),
-                "source_ref": str(candidate.get("source_ref") or ""),
-                "port": int(candidate.get("port") or 0),
-                "uri": uri,
-                "direct_proxy_url": str(candidate.get("direct_proxy_url") or ""),
-                "effective_available": bool(candidate.get("effective_available") is True),
-                "availability_source": str(candidate.get("availability_source") or ""),
-                "traffic_proven_usable": bool(candidate.get("traffic_proven_usable") is True),
-                "availability_score": int(candidate.get("availability_score") or 0),
-                "last_latency_ms": int(candidate.get("last_latency_ms") or 0),
-                "last_error": str(candidate.get("last_error") or ""),
-                "direct_probe": probe_result,
-            }
-        )
+    return results_by_candidate
 
-    stable_uris = sorted(dict.fromkeys(stable_uris))
-    stable_results.sort(key=lambda item: (int(item.get("last_latency_ms") or 1_000_000), str(item.get("tag") or "")))
-    return stable_uris, stable_results
+
+def _stable_result(candidate, uri, probe_result):
+    return {
+        "tag": str(candidate.get("tag") or ""),
+        "name": str(candidate.get("name") or ""),
+        "source_ref": str(candidate.get("source_ref") or ""),
+        "port": int(candidate.get("port") or 0),
+        "uri": uri,
+        "direct_proxy_url": str(candidate.get("direct_proxy_url") or ""),
+        "effective_available": candidate.get("effective_available") is True,
+        "availability_source": str(candidate.get("availability_source") or ""),
+        "traffic_proven_usable": candidate.get("traffic_proven_usable") is True,
+        "availability_score": int(candidate.get("availability_score") or 0),
+        "last_latency_ms": int(candidate.get("last_latency_ms") or 0),
+        "last_error": str(candidate.get("last_error") or ""),
+        "direct_probe": probe_result,
+    }
 
 
 _DEFAULT_PROBE_HTTP_PROXY = probe_http_proxy

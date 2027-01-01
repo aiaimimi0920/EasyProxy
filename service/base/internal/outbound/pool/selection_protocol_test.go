@@ -78,3 +78,46 @@ func TestStableBucketSeparatesTransportPreferences(t *testing.T) {
 		t.Fatal("TCP and UDP directives shared a stable bucket")
 	}
 }
+
+func TestStrictUDPSkipsOnlyProvenFamilyMismatches(t *testing.T) {
+	p := newSelectionTestPool(t, 6)
+	d := &SelectionDirective{PreferredProtocolFamilies: []string{" Hysteria2 ", "tuic"}, RequireAvailablePreferred: true}
+	wrong := &countingNetworkOutbound{}
+	for _, m := range p.members {
+		m.outbound = wrong
+	}
+	check := func(want *memberState, reason selectionGate, checks int) {
+		t.Helper()
+		wrong.calls = 0
+		got, gate := p.availableMembersLocked(time.Now(), N.NetworkUDP, nil, nil, nil, nil, d)
+		if want == nil {
+			if len(got) != 0 || gate != reason {
+				t.Fatalf("got %d candidates, gate %v; want none, gate %v", len(got), gate, reason)
+			}
+		} else if len(got) != 1 || got[0] != want {
+			t.Fatalf("unexpected candidates: %v", got)
+		}
+		if wrong.calls != checks {
+			t.Fatalf("wrong-family network checks = %d, want %d", wrong.calls, checks)
+		}
+	}
+	check(nil, gateProtocol, 1)
+	native := p.members[4]
+	native.outbound = udpProtocolTestOutbound{}
+	p.options.Metadata[native.tag] = MemberMeta{ProtocolFamily: " HYSTERIA2"}
+	native.entry.MarkInitialCheckDone(false)
+	check(nil, gateProtocol, 1)
+	native.entry.MarkInitialCheckDone(true)
+	check(native, gateEmpty, 1)
+	d.Filter.Countries = []string{"US"}
+	check(nil, gateFilter, 1)
+	d.Filter = NodeFilter{}
+	native.entry.RecordFailure(monitor.ErrUpstreamAuthenticationRequired, "")
+	d.RequiredTag = native.tag
+	check(nil, gateAuth, 0)
+	d.RequiredTag = ""
+	for _, m := range p.members {
+		m.outbound = &fixedNetworkOutbound{networks: []string{N.NetworkTCP}}
+	}
+	check(nil, gateNetwork, 0)
+}

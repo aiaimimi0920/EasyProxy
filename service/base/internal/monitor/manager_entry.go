@@ -246,6 +246,7 @@ func (e *entry) recordSuccess(destination string) {
 	now := time.Now()
 	e.eventSeq++
 	e.lastTrafficSeq = e.eventSeq
+	e.probeTimeouts = 0
 	e.success++
 	e.trafficSuccess++
 	e.lastOK = now
@@ -264,6 +265,7 @@ func (e *entry) recordSuccessWithLatency(latency time.Duration) {
 	e.lastError = ""
 	e.lastOK = now
 	e.lastProbeAt = now
+	e.probeTimeouts = 0
 	e.lastProbeOK = now
 	e.lastProbe = latency
 	e.recordProbeMetricLocked(now, latency)
@@ -461,6 +463,7 @@ func (e *entry) restorePersistedState(state PersistedState) {
 		e.eventSeq = 1
 	}
 	e.lastProbeAt = state.LastProbeAt
+	e.probeTimeouts = 0
 	e.lastProbeOK = state.LastProbeSuccessAt
 	e.available = state.Available
 	e.initialCheckDone = state.InitialCheckDone

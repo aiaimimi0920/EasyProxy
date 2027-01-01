@@ -294,22 +294,24 @@ func (m *Manager) fetchManifestSources(cfg *config.Config) (sources []RuntimeSou
 		if err == nil || !errors.As(err, &timeoutErr) || !timeoutErr.Timeout() {
 			return sources, stats, err
 		}
-		var ioErr *manifestIOError
-		if errors.As(err, &ioErr) && ioErr.stage == "decode manifest" {
-			stats.BodyTimeouts++
-		} else {
-			stats.FetchTimeouts++
-		}
+		phase := recordManifestTimeout(&stats, err)
 		if stats.Attempts >= manifestMaxAttempts || ctx.Err() != nil {
 			return nil, stats, err
 		}
-		m.logger.Warnf("manifest request timed out; retrying (%d/%d) after %s: %v", stats.Attempts, manifestMaxAttempts-1, time.Since(started).Round(time.Millisecond), err)
-		timer := time.NewTimer(time.Duration(stats.Attempts) * time.Second)
+		backoff := time.Duration(stats.Attempts) * time.Second
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= backoff {
+			return nil, stats, err
+		}
+		m.logger.Warnf("manifest request timed out; retrying (%d/%d) after %s: %v (phase=%s)", stats.Attempts, manifestMaxAttempts-1, time.Since(started).Round(time.Millisecond), err, phase)
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, stats, ctx.Err()
 		case <-timer.C:
+			if err := ctx.Err(); err != nil {
+				return nil, stats, err
+			}
 		}
 	}
 }

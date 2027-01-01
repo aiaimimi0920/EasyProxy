@@ -84,6 +84,30 @@ it('polls only the authenticated summary and displays counts, not private data',
   expect(screen.getByText('最近成功：暂无记录')).toBeInTheDocument()
 })
 
+it('shows only known cause and phase labels and rejects malformed counts', async () => {
+  const data = {
+    ...summary,
+    node_health: { ...summary.node_health, by_protocol: {
+      ...summary.node_health.by_protocol,
+      http: { total: 6, effective_available: 0, unavailable_by_cause: { upstream_auth: 2, http_forbidden: 3, 'private-cause': 1 } },
+      'private-protocol': { total: 1, effective_available: 0, unavailable_by_cause: { other: 1 } },
+    } },
+    source_sync: { ...summary.source_sync, last_manifest_fetch: {
+      ...summary.source_sync.last_manifest_fetch, tls_handshake_timeouts: 1, header_timeouts: 1,
+    } },
+  }
+  mockFetch(jsonResponse(data), jsonResponse({ ...data, node_health: { ...data.node_health, by_protocol: {
+    ...data.node_health.by_protocol, http: { total: 6, effective_available: 0, unavailable_by_cause: { upstream_auth: -2 } },
+  } } }))
+  await openPanel()
+  fireEvent.click(screen.getByText('按协议查看不可用原因'))
+  expect(screen.getByText('HTTP 403 拒绝访问 3 · 上游鉴权失败 2')).toBeVisible()
+  expect(screen.getByText('已定位的请求超时：TLS 握手 1 · 等待响应头 1')).toBeVisible()
+  expect(document.body).not.toHaveTextContent('private-')
+  await tick()
+  expect(screen.getByRole('alert')).toHaveTextContent('诊断摘要加载失败')
+})
+
 it('loads only details while opted in, keeps search and expanded logs on refresh, then drops them', async () => {
   const fetch = mockFetch(jsonResponse(summary), jsonResponse(details), jsonResponse(details), jsonResponse(summary))
   await openPanel()

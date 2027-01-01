@@ -387,6 +387,16 @@ changes the routing or node health thresholds.
 
 例如，`by_source.pool_select_udp_protocol` 增长时，先看 `node_health.by_protocol` 中 `hysteria2` 和 `tuic` 的 `effective_available` 与 `total`。若均无可用节点，先核对来源供给、认证和探测结果；若有可用节点，继续排查地区、固定标签、设备策略等限制。协议族统计不代表单次请求一定可用，选点失败也不证明发生了直连回退。
 
+展开“按协议查看不可用原因”可查看 `unavailable_by_cause`。每个不可用节点只归入一项：依次取已确认的上游鉴权隔离、黑名单、待首次检查、最近错误分类。`http_forbidden` 是 HTTP 403，`http_gateway` 是 502/503/504，二者都不是 CONNECT 407。`tls_handshake`、`bad_handshake` 和 `dns_lookup` 分别表示 TLS、协议握手和域名解析错误；已有明确超时等分类的错误仍按原分类计数。最近错误是诊断线索，不是永久失效的结论。
+
+当 Hysteria2 和 TUIC 都无有效节点时，后台复检使用黑名单复检批次的剩余名额，每批最多补查两个最久未测的原生节点，单节点至少间隔 15 分钟。仅复检已检查、未被隔离的节点；恢复后停止补查，不改变协议筛选，也不代表实际 UDP 转发已验证。没有这两类节点时，需要从受信来源补充。
+
+常规周期不超过 3 小时时，SS、VMess、VLESS 节点在同一探测配置下连续三次达到探测时限，且当轮已有同协议节点探测成功，才可暂缓复测。距上次探测达到 1.5 个周期后不再暂缓；正在使用、近期流量验证可用或隔离中的节点不适用这条规则。跳过不新增失败记录。首次检查、手动探测、重载达标检查和隔离复检不使用这项退避。
+
+节点总时限到达时，最近错误保留最后的探测阶段，例如 `dial`、`proxy CONNECT`、`tls handshake`、`http probe` 或 `warm http probe`。`dial` 包括出站协议的建连过程，不等于已确认某个物理链路故障。若各目标都返回有类型的网络超时，也计入连续超时；混合拒绝、取消和仅含超时字样的普通错误不计入。首个 HTTP 响应已不合格时直接尝试下一目标，不做预热请求；上游 407 仍立即隔离。
+
+清单拉取的 `last_manifest_fetch` 中，`dial_timeouts`、`tls_handshake_timeouts`、`header_timeouts` 是 `fetch_timeouts` 里能定位到拨号、TLS 和等待响应头的子集，不应重复相加。`body_timeouts` 单列。剩余预算不足以等待下一次退避时直接返回原错误，不再记录无法发出的重试。
+
 摘要不返回节点标识、目标排行、原始错误、订阅地址或时间线。需要定位具体节点时再打开节点明细，或在受控环境对照 `GET /api/nodes` 和 `GET /api/debug`；不要直接分享完整响应。旧版本启动或重载日志可能含代理入口凭据，限制历史日志及备份的访问，更新后轮换受影响的凭据并同步客户端。
 
 An initial pool selection with no eligible member counts once as
