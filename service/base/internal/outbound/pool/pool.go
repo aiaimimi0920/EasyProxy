@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"math/rand"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,7 @@ type Options struct {
 
 // MemberMeta carries optional descriptive information for monitoring UI.
 type MemberMeta struct {
+	ProbeEndpoint        netip.AddrPort `json:"-"`
 	Name                 string
 	URI                  string
 	Mode                 string

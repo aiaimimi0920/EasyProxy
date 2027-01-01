@@ -105,6 +105,7 @@ func Build(cfg *config.Config) (option.Options, error) {
 		}
 		traits := describeNodeRoutingTraits(node.URI)
 		meta := poolout.MemberMeta{
+			ProbeEndpoint:        fixedProbeEndpoint(node, outbound),
 			Name:                 node.Name,
 			URI:                  node.URI,
 			Mode:                 cfg.Mode,

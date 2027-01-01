@@ -84,7 +84,7 @@ func (m *Manager) ensureMonitor(ctx context.Context) error {
 	createdManager := false
 	if monitorMgr == nil {
 		var err error
-		monitorMgr, err = monitor.NewManager(m.monitorCfg)
+		monitorMgr, err = monitor.NewManagerWithContext(ctx, m.monitorCfg)
 		if err != nil {
 			m.mu.Unlock()
 			return fmt.Errorf("init monitor manager: %w", err)

@@ -142,6 +142,10 @@ func RunWithContext(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("start box manager: %w", err)
 	}
 	defer boxMgr.Close()
+	if ctx.Err() != nil {
+		// Shutdown interrupted startup. Do not bring up additional ingress.
+		return nil
+	}
 
 	// ── 6. Attach and start SubscriptionManager ──
 	// Always created so it can dynamically respond to config changes

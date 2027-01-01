@@ -6,12 +6,12 @@ name: SBA Guest Pool Refresh
   workflow_dispatch:
     inputs:
       std_target:
-        description: Verified guest HTTPS nodes target (FORCE_ENABLE_WG=false)
+        description: Required number of verified provisioned HTTPS nodes
         required: false
         default: '25'
         type: string
       wg_target:
-        description: Verified guest WireGuard nodes target (FORCE_ENABLE_WG=true)
+        description: Required number of verified provisioned WireGuard nodes
         required: false
         default: '25'
         type: string
@@ -21,7 +21,7 @@ name: SBA Guest Pool Refresh
         default: ''
         type: string
       allow_partial:
-        description: Sync verified nodes even if 25+25 was not fully reached
+        description: Replace the managed Guest pool even if verified counts fall short of the requested targets
         required: false
         default: false
         type: boolean
@@ -34,7 +34,9 @@ env:
 
 jobs:
   refresh-guest:
-    if: ${{ vars.EASYPROXY_SBA_REFRESH_REGISTRY != '' }}
+    # New anonymous networks cannot issue hosted proxies. Do not share the
+    # Aggregator writer lock or build an image for an unconfigured schedule.
+    if: ${{ vars.EASYPROXY_SBA_REFRESH_REGISTRY != '' && (github.event_name == 'workflow_dispatch' || vars.EASYPROXY_GUEST_REFRESH_ENABLED == 'true') }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -49,6 +51,15 @@ jobs:
       group: easyproxy-sba-refresh-${{ matrix.environment }}
       cancel-in-progress: false
     steps:
+      - name: Require provisioned Guest inventory
+        shell: bash
+        env:
+          HAS_INVENTORY: ${{ secrets.EASYPROXY_GUEST_CONFIGS != '' }}
+        run: |
+          if [[ "$HAS_INVENTORY" != "true" ]]; then
+            echo '::error::Missing EASYPROXY_GUEST_CONFIGS; anonymous hosted proxies are no longer available.'
+            exit 1
+          fi
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -66,12 +77,12 @@ jobs:
           go-version-file: service/base/go.mod
           cache-dependency-path: service/base/go.sum
 
-      - name: Install collector and audit dependencies
+      - name: Install audit and sync dependencies
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install curl_cffi requests boto3 PyYAML
+          python -m pip install requests boto3 PyYAML
 
       - name: Build WireGuard-capable EasyProxy audit image
         shell: bash
@@ -95,7 +106,7 @@ jobs:
             -t "easyproxy/guest-audit:${GITHUB_RUN_ID}" \
             -f "${build_dir}/Dockerfile" "${build_dir}"
 
-      - name: Harvest, container-audit, and sync 25+25 guest nodes to MiSub
+      - name: Container-audit provisioned Guest nodes and sync to MiSub
         shell: bash
         env:
           EASYPROXY_SBA_ENVIRONMENT: ${{ matrix.environment }}
@@ -105,8 +116,9 @@ jobs:
           EASYPROXY_R2_SECRET_ACCESS_KEY: ${{ secrets.EASYPROXY_R2_SECRET_ACCESS_KEY }}
           EASYPROXY_MISUB_ADMIN_PASSWORD: ${{ secrets.EASYPROXY_MISUB_ADMIN_PASSWORD }}
           EASYPROXY_MANIFEST_TOKEN: ${{ secrets.EASYPROXY_MANIFEST_TOKEN }}
-          GUEST_STD_TARGET: ${{ inputs.std_target || '25' }}
-          GUEST_WG_TARGET: ${{ inputs.wg_target || '25' }}
+          EASYPROXY_GUEST_CONFIGS: ${{ secrets.EASYPROXY_GUEST_CONFIGS }}
+          GUEST_STD_TARGET: ${{ inputs.std_target || vars.EASYPROXY_GUEST_STD_TARGET || '25' }}
+          GUEST_WG_TARGET: ${{ inputs.wg_target || vars.EASYPROXY_GUEST_WG_TARGET || '25' }}
           GUEST_COUNTRY_CODES: ${{ inputs.country_codes || '' }}
           GUEST_ALLOW_PARTIAL: ${{ inputs.allow_partial || false }}
         run: |

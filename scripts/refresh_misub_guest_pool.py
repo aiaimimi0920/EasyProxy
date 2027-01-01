@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replenish 25 HTTPS (enable_wg=False) + 25 WireGuard (enable_wg=True) audited guest nodes and sync to MiSub."""
+"""Re-audit explicitly provisioned Guest nodes and sync verified inventory to MiSub."""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from easyproxy_guest_bootstrap import bootstrap_collect_proxies  # noqa: E402
 from refresh_misub_guest_pool_audit import GuestRefreshError, run_container_audit_batch  # noqa: E402
-from urnetwork_guest_collect import GuestCandidate, GuestProxyRotator, collect_candidates_batch  # noqa: E402
+from refresh_misub_guest_pool_inventory import provisioned_inventory  # noqa: E402
+from urnetwork_guest_collect import GuestCandidate, GuestProxyRotator  # noqa: E402
 
 
 PROFILE_ID = "aggregator-global"
@@ -83,7 +83,7 @@ def replenish_verified_guest_pools(
     strong_privacy_required: bool = False,
     proxy: str = "",
     rotator: GuestProxyRotator | None = None,
-    collect_fn: Any = collect_candidates_batch,
+    collect_fn: Any,
     audit_fn: Any = None,
 ) -> tuple[list[str], list[str], dict[str, int]]:
     """Loop collect -> real container audit -> discard bad -> replenish until std_target + wg_target are met."""
@@ -91,9 +91,6 @@ def replenish_verified_guest_pools(
         raise ValueError("targets must be non-negative and not both zero")
     if audit_fn is None:
         raise ValueError("audit_fn is required")
-
-    if rotator is None and collect_fn is collect_candidates_batch:
-        rotator = GuestProxyRotator([proxy.strip()])
 
     std_verified: list[str] = []
     wg_verified: list[str] = []
@@ -115,7 +112,6 @@ def replenish_verified_guest_pools(
         if need_std == 0 and need_wg == 0:
             break
 
-        stats["rounds"] = round_idx
         batch_candidates: list[GuestCandidate] = []
         extra_kwargs: dict[str, Any] = {"rotator": rotator} if rotator is not None else {}
 
@@ -164,10 +160,11 @@ def replenish_verified_guest_pools(
             batch_candidates.extend(got_std)
 
         if not batch_candidates:
-            if rotator is not None and not rotator.has_available_capacity():
+            if rotator is None or not rotator.has_available_capacity():
                 break
             continue
 
+        stats["rounds"] = round_idx
         candidate_by_identity = {_uri_identity(c.uri): c for c in batch_candidates}
         passing_uris = audit_fn([c.uri for c in batch_candidates], round_idx)
         passed_identities: set[str] = set()
@@ -388,13 +385,13 @@ def sync_verified_guest_nodes_to_misub(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Harvest, audit, and sync 25 HTTPS + 25 WireGuard URnetwork guest nodes into MiSub.")
-    parser.add_argument("--std-target", type=int, default=25, help="Target verified nodes with FORCE_ENABLE_WG=False")
-    parser.add_argument("--wg-target", type=int, default=25, help="Target verified nodes with FORCE_ENABLE_WG=True")
+    parser = argparse.ArgumentParser(description="Audit and sync provisioned URnetwork hosted proxies into MiSub.")
+    parser.add_argument("--std-target", type=int, default=25, help="Required verified HTTPS nodes")
+    parser.add_argument("--wg-target", type=int, default=25, help="Required verified WireGuard nodes")
     parser.add_argument("--max-rounds", type=int, default=8, help="Maximum replenish + container audit rounds")
     parser.add_argument("--country-codes", default="", help="Optional comma-separated country codes, e.g. US,JP,SG,DE")
     parser.add_argument("--strong-privacy", action="store_true")
-    parser.add_argument("--allow-partial", action="store_true", help="Sync verified nodes even if 25+25 target was not fully reached")
+    parser.add_argument("--allow-partial", action="store_true", help="Replace the managed pool even if verified counts fall short")
     parser.add_argument("--image", default="", help="Prebuilt EasyProxy Docker image with wireguard support")
     parser.add_argument("--docker-network-name", default="")
     parser.add_argument("--scenario-timeout-seconds", type=int, default=240)
@@ -405,6 +402,19 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    country_codes = [c.strip().upper() for c in args.country_codes.split(",") if c.strip()] or None
+    inventory = provisioned_inventory(os.environ.pop("EASYPROXY_GUEST_CONFIGS", ""), country_codes, args.strong_privacy)
+    print(json.dumps({"stage": "guest-inventory", "std": len(inventory[False]), "wg": len(inventory[True])}), flush=True)
+    if min(args.std_target, args.wg_target) < 0 or not 1 <= args.std_target + args.wg_target <= 100 or args.max_rounds < 1:
+        raise GuestRefreshError("invalid guest targets or rounds")
+    if not args.allow_partial and (len(inventory[False]) < args.std_target or len(inventory[True]) < args.wg_target):
+        raise GuestRefreshError("provisioned inventory below target; refusing partial guest sync")
+
+    def _take_batch(*, count: int, enable_wg: bool, **_: Any) -> list[GuestCandidate]:
+        candidates = inventory[enable_wg]
+        inventory[enable_wg] = candidates[count:]
+        return candidates[:count]
+
     sba_config_raw = os.environ.get("EASYPROXY_SBA_CONFIG", "").strip()
     sba_config = json.loads(sba_config_raw) if sba_config_raw else {}
 
@@ -438,8 +448,6 @@ def main() -> int:
     if not re.fullmatch(r"[a-f0-9]{40}", source_sha):
         raise GuestRefreshError("exact 40-hex sourceSha is required via SBA R2 control or --source-sha")
 
-    country_codes = [c.strip().upper() for c in args.country_codes.split(",") if c.strip()] or None
-    upstream_proxy = os.environ.get("EASYPROXY_GUEST_COLLECT_PROXY", "").strip()
     run_tag = time.strftime("%Y%m%d-%H%M%S")
     # A retry of the write must never extend the validity of the earliest verified batch.
     audit_stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -456,35 +464,17 @@ def main() -> int:
             audit_id=f"guest-{run_tag}-r{round_idx}",
         )
 
-    with bootstrap_collect_proxies(
-        pages_origin=pages_origin,
-        manifest_token=manifest_token,
-        image=args.image,
-        explicit_proxy=upstream_proxy,
-    ) as seed_proxies:
-        rotator = GuestProxyRotator(seed_proxies)
-        try:
-            std_verified, wg_verified, stats = replenish_verified_guest_pools(
-                std_target=args.std_target,
-                wg_target=args.wg_target,
-                max_rounds=args.max_rounds,
-                country_codes=country_codes,
-                strong_privacy_required=args.strong_privacy,
-                proxy=upstream_proxy,
-                rotator=rotator,
-                audit_fn=_audit_batch,
-            )
-        finally:
-            print(json.dumps({"stage": "guest-collection", "events": rotator.diagnostics(),
-                              "capacity_exhausted": not rotator.has_available_capacity()}), flush=True)
+    std_verified, wg_verified, stats = replenish_verified_guest_pools(
+        std_target=args.std_target,
+        wg_target=args.wg_target,
+        max_rounds=args.max_rounds,
+        collect_fn=_take_batch,
+        audit_fn=_audit_batch,
+    )
 
-    total_target = args.std_target + args.wg_target
     print(json.dumps({"stage": "guest-replenishment", **stats, "std_verified": len(std_verified),
                       "wg_verified": len(wg_verified)}), flush=True)
-    if stats.get("wg_fallback_to_std", 0) > 0:
-        incomplete = len(std_verified) + len(wg_verified) < total_target
-    else:
-        incomplete = len(std_verified) < args.std_target or len(wg_verified) < args.wg_target
+    incomplete = len(std_verified) < args.std_target or len(wg_verified) < args.wg_target
     if incomplete and not args.allow_partial:
         reason = "incomplete"
         if not std_verified and not wg_verified:

@@ -278,7 +278,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		if timeout <= 0 {
 			timeout = defaultHealthCheckTimeout
 		}
-		if err := m.waitForHealthCheck(timeout); err != nil {
+		if err := m.waitForHealthCheck(ctx, timeout, m.minAvailableNodes); err != nil && ctx.Err() == nil {
 			m.logger.Warnf("initial health check warning: %v", err)
 			// Don't fail startup, just warn
 		}

@@ -3,6 +3,7 @@ package builder
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -83,6 +84,34 @@ func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound
 	default:
 		return option.Outbound{}, fmt.Errorf("unsupported scheme %q", parsed.Scheme)
 	}
+}
+
+// Only a fixed, direct TCP upstream can prove that switching the probe
+// destination would redial the same socket. Use the parsed outbound, not the URI.
+func fixedProbeEndpoint(node config.NodeConfig, outbound option.Outbound) netip.AddrPort {
+	id, managed := strings.CutPrefix(node.SourceRef, "manifest:proxy_runtime_node_")
+	if node.SourceKind != "proxy_uri" || !managed || id == "" || strings.Trim(id, "0123456789") != "" {
+		return netip.AddrPort{}
+	}
+	switch outbound.Type {
+	case C.TypeVMess, C.TypeVLESS, C.TypeShadowsocks:
+	default:
+		return netip.AddrPort{}
+	}
+	dialer, ok := outbound.Options.(option.DialerOptionsWrapper)
+	if !ok || dialer.TakeDialerOptions().Detour != "" {
+		return netip.AddrPort{}
+	}
+	server, ok := outbound.Options.(option.ServerOptionsWrapper)
+	if !ok {
+		return netip.AddrPort{}
+	}
+	opts := server.TakeServerOptions()
+	ip, err := netip.ParseAddr(opts.Server)
+	if err != nil || !ip.Is4() || opts.ServerPort == 0 {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(ip, opts.ServerPort)
 }
 
 func nodeEndpointDomain(rawURI string) string {

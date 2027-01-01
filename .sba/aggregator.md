@@ -48,12 +48,30 @@ Aggregator 和 Guest 发布审计启用 `--confirm-unproven`。初检已完成�
 须在同一截止时间内再次成功；第二次优先换探测目标，允许回退，不要求所有目标都通。
 不放宽黑名单、上游认证失败、租约实测和发布跌幅门禁。云端通过不保证 NAS 本地可达。
 
-Guest 独立任务计划每 3 小时运行。先看 `guest-bootstrap` 的准备结果、`guest-collection` 的
-`capacity_exhausted` 和分阶段事件计数。`signup_http_429` 等仅在收到对应状态时记录，
-`*_timeout`、`*_invalid_json`、`*_rejected` 分别表示超时、响应解码失败、业务拒绝；
-事件数不是去重节点数。`no_candidates` 表示没有候选送审，`audit_rejected` 表示送审后零入选。
-日志 `guest-audit` 只记录轮次和送审数量，
-`guest-replenishment` 记录采集、淘汰、回退与入选数量。零入选不覆盖旧池。
+NAS 对受管 `proxy_runtime_node_*` 的直连 IPv4 VMess、VLESS、Shadowsocks 节点，若前两个
+探测目标都在拨同一个配置端点时发生 TCP 超时，本轮即按超时失败，不再切换目标重复拨号。
+可从 `upstream TCP dial timed out twice` 区分这类失败。域名、绕行、握手、目标响应错误及无法
+确定拨号端点的超时不适用。下轮复探和失效判定不变，不据此删除云端节点。
+
+### Guest 重新审计
+
+[URnetwork 的托管代理政策](https://ur.io/docs/api/network) 自 2026-12-26 22:00 UTC 起不再
+允许新匿名网络创建托管代理，HTTP 200 也可能带 `error.reason=proxy_pro_required`。
+刷新任务只审核已授权、已签发的代理，不再注册账户或申请新代理。
+
+1. 在每个已登记的 GitHub Environment 中设置 Secret `EASYPROXY_GUEST_CONFIGS`，内容是
+   1–100 项 JSON 数组。每项只填一个 `https_proxy_url`（签名子域名的 HTTPS 地址，不带登录信息、
+   路径或查询参数）或 `wg_config`（单 Peer WireGuard INI，换行按 JSON 转义）。可加两字母
+   `country_code` 和布尔 `strong_privacy`。配置含密钥，不提交仓库、不粘贴到日志或手动任务参数。
+2. 按实际授权容量设置 `EASYPROXY_GUEST_STD_TARGET` 和 `EASYPROXY_GUEST_WG_TARGET` 变量，
+   两者默认各 25，可单项为 0，总数 1–100。普通 Pro 同时最多 20 个，不能直接套用默认值。
+   先手动指定对应目标运行并核对 manifest。成功同步按新清单替换旧受管 Guest，降低目标或手动
+   允许部分发布可能缩小旧池。不会将 WG 缺额换成 HTTPS；零入选绝不覆盖旧池。
+3. 确认所有环境均已配置后设置仓库变量 `EASYPROXY_GUEST_REFRESH_ENABLED=true`，启用每 3 小时
+   的定时任务。未启用时跳过，不占用 Aggregator 的并发组；已启用但缺 Secret 时在构建前报错。
+
+`guest-inventory` 记录筛选后的数量，`guest-audit` 记录轮次和送审数量，`guest-replenishment`
+记录淘汰与入选数量。`no_candidates` 表示没有候选送审，`audit_rejected` 表示送审后零入选。
 生产 MiSub manifest 只下发验证未满 24 小时、输入与探测记录一致的受管 Guest。
 `last_probe_at` 取本轮开始的 UTC 时间，写入重试不续期；旧摘要、非法或未来时间均不算有效证据。
 24 小时是八个计划刷新周期，不是供应商凭据的有效期。过滤不删除 D1 行或修改手工开关；

@@ -360,7 +360,13 @@ type Logger interface {
 
 // NewManager constructs a manager and pre-validates the probe target.
 func NewManager(cfg Config) (*Manager, error) {
-	ctx, cancel := context.WithCancel(context.Background())
+	return NewManagerWithContext(context.Background(), cfg)
+}
+
+// NewManagerWithContext lets service shutdown cancel the synchronous first
+// probe round, before the owner can return from Start and call Stop.
+func NewManagerWithContext(parent context.Context, cfg Config) (*Manager, error) {
+	ctx, cancel := context.WithCancel(parent)
 	m := &Manager{
 		cfg:              cfg,
 		nodes:            make(map[string]*entry),

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -380,8 +381,29 @@ func (p *poolOutbound) runProbeTargetsViaHTTPProxy(ctx context.Context, proxyAdd
 	return 0, progress.Failure(ctx, "all proxy probe targets failed: "+strings.Join(errs, " | "))
 }
 
+func fixedEndpointDialTimeout(err error, endpoint netip.AddrPort) bool {
+	// Follow only a single cause: a joined failure can include a different hop.
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		if _, multiple := cause.(interface{ Unwrap() []error }); multiple {
+			return false
+		}
+	}
+	var op *net.OpError
+	if !endpoint.IsValid() || errors.Is(err, context.Canceled) || !errors.As(err, &op) ||
+		op.Op != "dial" || (op.Net != "tcp" && op.Net != "tcp4") || !op.Timeout() {
+		return false
+	}
+	addr, ok := op.Addr.(*net.TCPAddr)
+	if !ok || addr == nil || addr.Port != int(endpoint.Port()) {
+		return false
+	}
+	return addr.AddrPort().Addr().Unmap() == endpoint.Addr()
+}
+
 func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Outbound, targets []monitor.ProbeTargetSpec) (time.Duration, error) {
 	ctx, progress := monitor.WithProbeProgress(ctx)
+	endpoint := p.options.Metadata[outbound.Tag()].ProbeEndpoint
+	firstDialTimedOut := false
 	var errs []string
 	for index, target := range targets {
 		if err := ctx.Err(); err != nil {
@@ -398,6 +420,14 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 				return 0, classified
 			}
 			progress.Failed(err)
+			// Give a transient failure a second independent dial. Do not spend
+			// every remaining fallback on the same unreachable first hop.
+			if len(targets) > 2 && index < 2 && endpoint.IsValid() && fixedEndpointDialTimeout(err, endpoint) {
+				if firstDialTimedOut {
+					return 0, progress.Failure(ctx, "upstream TCP dial timed out twice; remaining targets skipped")
+				}
+				firstDialTimedOut = true
+			}
 			errs = append(errs, fmt.Sprintf("%s dial: %v", probeTargetLabel(target), err))
 			continue
 		}

@@ -110,11 +110,7 @@ func (m *Manager) createManagedBox(ctx context.Context, cfg *config.Config) (man
 }
 
 // waitForHealthCheck polls until enough nodes are available or timeout.
-func (m *Manager) waitForHealthCheck(timeout time.Duration) error {
-	return m.waitForHealthCheckAtLeast(timeout, m.minAvailableNodes)
-}
-
-func (m *Manager) waitForHealthCheckAtLeast(timeout time.Duration, minAvailableNodes int) error {
+func (m *Manager) waitForHealthCheck(ctx context.Context, timeout time.Duration, minAvailableNodes int) error {
 	if m.monitorMgr == nil || minAvailableNodes <= 0 {
 		return nil
 	}
@@ -135,7 +131,11 @@ func (m *Manager) waitForHealthCheckAtLeast(timeout time.Duration, minAvailableN
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timeout: %d/%d nodes available (need >= %d)", available, total, minAvailableNodes)
 		}
-		<-ticker.C
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 

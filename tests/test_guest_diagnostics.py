@@ -1,5 +1,4 @@
 """Offline Guest failure classification, redaction and publication boundaries."""
-from contextlib import nullcontext
 import json
 from unittest.mock import Mock
 
@@ -73,19 +72,19 @@ def test_bootstrap_never_masks_audit_error(monkeypatch, capsys, start_fails):
 
 @pytest.mark.parametrize("collected, reason", [(0, "no_candidates"), (3, "audit_rejected")])
 def test_empty_pool_stops_before_write(monkeypatch, capsys, collected, reason):
-    monkeypatch.setattr(guest.sys, "argv", ["refresh", "--source-sha", "a" * 40, "--pages-origin", "https://fixture.invalid"])
+    monkeypatch.setattr(guest.sys, "argv", ["refresh", "--source-sha", "a" * 40, "--pages-origin", "https://fixture.invalid",
+                                          "--std-target", "1", "--wg-target", "0"])
     monkeypatch.setenv("EASYPROXY_SBA_CONFIG", "{}")
     monkeypatch.setenv("EASYPROXY_MISUB_ADMIN_PASSWORD", PRIVATE)
     monkeypatch.setenv("EASYPROXY_MANIFEST_TOKEN", PRIVATE)
-    monkeypatch.setattr(guest, "bootstrap_collect_proxies", lambda **_: nullcontext([PRIVATE]))
+    monkeypatch.setenv("EASYPROXY_GUEST_CONFIGS", json.dumps([{"https_proxy_url": "https://0123456789abcdef.proxy.invalid"}]))
     publish = Mock()
     monkeypatch.setattr(guest, "sync_verified_guest_nodes_to_misub", publish)
     def incomplete(**kwargs):
-        kwargs["rotator"].record("auth_client_missing_config")
         return [], [], {"rounds": 1, "std_collected": collected, "wg_collected": 0}
     monkeypatch.setattr(guest, "replenish_verified_guest_pools", incomplete)
     assert guest.cli() == 1
     out, err = capsys.readouterr()
     assert reason in err and PRIVATE not in out + err
-    assert json.loads(out.splitlines()[0])["events"] == {"auth_client_missing_config": 1}
+    assert json.loads(out.splitlines()[0]) == {"stage": "guest-inventory", "std": 1, "wg": 0}
     publish.assert_not_called()

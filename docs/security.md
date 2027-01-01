@@ -179,6 +179,11 @@ repository variable `EASYPROXY_SBA_REFRESH_REGISTRY` 仅索引 production enviro
 两个可选私有种子明确停用时使用 `sba-disabled-source-v1`，不是伪造 token 或 URL。
 完整十一项部署秘密与生命周期边界见 [标准套件合同](../.sba/lifecycle.md)。
 
+可选的 [Guest 重新审计](../.sba/aggregator.md#guest-重新审计) 另需各 Environment 单独设置
+`EASYPROXY_GUEST_CONFIGS` Secret（已签发的代理凭据，含签名地址或私钥，不由标准部署签发）。
+按授权容量配置变量 `EASYPROXY_GUEST_STD_TARGET`、`EASYPROXY_GUEST_WG_TARGET`，手动验证后
+才设置仓库变量 `EASYPROXY_GUEST_REFRESH_ENABLED=true`。该开关对登记的所有环境生效。
+
 ### Local scripts
 
 Local scripts resolve the environment variable references stored in
