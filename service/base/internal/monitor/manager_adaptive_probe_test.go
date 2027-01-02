@@ -33,7 +33,9 @@ func TestNativeRecoveryOnlyDuringOutage(t *testing.T) {
 	pending.ref.mu.Lock()
 	pending.ref.initialCheckDone = false
 	pending.ref.mu.Unlock()
-	batch := func() []generationProbeTask { return recoveryProbeTasks(recoveryTasks(m), 0, now) }
+	batch := func() []generationProbeTask {
+		return recoveryProbeTasks(recoveryTasks(m), 0, now, defaultUpstreamAuthProbeCooldown)
+	}
 	if due := batch(); len(due) != 2 || due[0].tag != "a" || due[1].tag != "b" {
 		t.Fatalf("wrong recovery batch: %+v", due)
 	}
@@ -59,7 +61,7 @@ func TestNativeRecoveryRespectsBlacklistCapacityAndTraffic(t *testing.T) {
 	}
 	assertOnlyBlacklist := func(want int) {
 		t.Helper()
-		due := recoveryProbeTasks(recoveryTasks(m), 0, now)
+		due := recoveryProbeTasks(recoveryTasks(m), 0, now, defaultUpstreamAuthProbeCooldown)
 		if len(due) != want {
 			t.Fatalf("got %d tasks, want %d", len(due), want)
 		}

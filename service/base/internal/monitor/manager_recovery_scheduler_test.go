@@ -32,7 +32,7 @@ func TestBlacklistRecoveryBatchBoundAndFairness(t *testing.T) {
 	}
 	seen := make(map[string]bool)
 	for round := 0; round < 3; round++ {
-		batch := recoveryProbeTasks(recoveryTasks(m), 0, now)
+		batch := recoveryProbeTasks(recoveryTasks(m), 0, now, defaultUpstreamAuthProbeCooldown)
 		if len(batch) != blacklistRecoveryProbeBatch {
 			t.Fatalf("round %d has %d tasks, want bounded batch %d", round, len(batch), blacklistRecoveryProbeBatch)
 		}
@@ -44,7 +44,7 @@ func TestBlacklistRecoveryBatchBoundAndFairness(t *testing.T) {
 			task.entry.lastProbeAt = now
 			task.entry.mu.Unlock()
 		}
-		for _, next := range recoveryProbeTasks(recoveryTasks(m), 0, now) {
+		for _, next := range recoveryProbeTasks(recoveryTasks(m), 0, now, defaultUpstreamAuthProbeCooldown) {
 			if current[next.tag] {
 				t.Fatal("already sampled node bypassed the per-node interval")
 			}
@@ -84,13 +84,13 @@ func TestBlacklistRecoveryTasksRespectIsolationBoundaries(t *testing.T) {
 				m.BeginReload()
 				m.SweepStaleNodes()
 			}
-			batch := recoveryProbeTasks(recoveryTasks(m), 0, now)
+			batch := recoveryProbeTasks(recoveryTasks(m), 0, now, defaultUpstreamAuthProbeCooldown)
 			if got := len(batch) > 0; got != (kind == "due") {
 				t.Fatalf("recovery eligible=%v for %s", got, kind)
 			}
 		})
 	}
-	if got := recoveryProbeTasks(nil, 0, time.Now()); len(got) != 0 {
+	if got := recoveryProbeTasks(nil, 0, time.Now(), defaultUpstreamAuthProbeCooldown); len(got) != 0 {
 		t.Fatal("empty pool manufactured a recovery candidate")
 	}
 }

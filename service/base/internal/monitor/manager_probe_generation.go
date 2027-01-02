@@ -163,7 +163,7 @@ func (m *Manager) probeGenerationWithOptions(
 	}
 	m.mu.RUnlock()
 	if options.recoveryOnly {
-		tasks = recoveryProbeTasks(tasks, generation, time.Now())
+		tasks = recoveryProbeTasks(tasks, generation, time.Now(), m.upstreamAuthProbeCooldown())
 	}
 	sortGenerationProbeTasks(tasks)
 	summary.Total = len(tasks)
@@ -306,18 +306,10 @@ func (m *Manager) applyProbeResult(
 	}()
 	entry.lastProbeSeq = probeSeq
 	entry.healthGen = generation
+	entry.observeTimeoutLocked(probeEpoch, now, probeErr)
 	entry.lastProbeAt = now
 	entry.initialCheckDone = true
 	entry.eventSeq++
-	if errors.Is(probeErr, context.DeadlineExceeded) && !errors.Is(probeErr, errMixedProbe) {
-		if entry.timeoutEpoch != probeEpoch {
-			entry.probeTimeouts = 0
-		}
-		entry.timeoutEpoch = probeEpoch
-		entry.probeTimeouts++
-	} else {
-		entry.probeTimeouts = 0
-	}
 	if probeErr != nil {
 		errText := probeErr.Error()
 		entry.failure++

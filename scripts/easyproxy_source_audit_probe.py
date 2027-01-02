@@ -46,6 +46,10 @@ def management_headers(management_password: str, *, json_content: bool = False) 
     return headers
 
 
+class AuditContainerExited(RuntimeError):
+    """Docker confirmed the container stopped before API readiness."""
+
+
 def stopped_container_exit_code(container_name: str) -> int | None:
     result = subprocess.run(
         ["docker", "inspect", container_name, "--format", "{{.State.Running}} {{.State.ExitCode}}"],
@@ -57,7 +61,7 @@ def stopped_container_exit_code(container_name: str) -> int | None:
     if result.returncode != 0:
         return None
     fields = result.stdout.strip().split()
-    if len(fields) != 2 or fields[0].lower() == "true":
+    if len(fields) != 2 or fields[0].lower() != "false":
         return None
     try:
         return int(fields[1])
@@ -87,7 +91,7 @@ def wait_management_ready(
             last_error = exc
             exit_code = stopped_container_exit_code(container_name) if container_name else None
             if exit_code is not None:
-                raise RuntimeError(
+                raise AuditContainerExited(
                     f"container {container_name} exited with code {exit_code} before management API became ready"
                 ) from exc
             time.sleep(3)

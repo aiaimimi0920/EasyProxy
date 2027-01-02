@@ -424,7 +424,7 @@ func (p *poolOutbound) runProbeTargets(ctx context.Context, outbound adapter.Out
 			// every remaining fallback on the same unreachable first hop.
 			if len(targets) > 2 && index < 2 && endpoint.IsValid() && fixedEndpointDialTimeout(err, endpoint) {
 				if firstDialTimedOut {
-					return 0, progress.Failure(ctx, "upstream TCP dial timed out twice; remaining targets skipped")
+					return 0, fmt.Errorf("%w; %w", monitor.ErrRepeatedUpstreamDialTimeout, progress.Failure(ctx, "remaining targets skipped"))
 				}
 				firstDialTimedOut = true
 			}

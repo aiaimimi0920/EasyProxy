@@ -37,7 +37,9 @@ manifest 仍旧，必须报告 UNKNOWN 并保留 writer，后续不得重放或�
 指候选回读，`PROCESS_EXIT` 指子进程非零退出且无法细分，`PROCESS_TIMEOUT` 指等待超时；`TERMINATION` 或
 `CLEANUP` 表示不能确认终止或清理。旧版或无法安全分类的错误仍为 `EASYPROXY_SBA_AUDIT_UNKNOWN`。
 子进程非零退出且已确认终止和容器不存在时，若失败摘要与本次审计 ID、镜像及容器名匹配，
-`EXIT_MANAGEMENT`、`EXIT_DISCOVERY`、`EXIT_DIRECT`、`EXIT_POOL`、`EXIT_LEASE` 等标明退出时所在阶段。
+`EXIT_START` 表示容器启动步骤失败，`EXIT_EARLY_STOP` 表示管理接口就绪前确认容器已退出；
+`EXIT_MANAGEMENT`、`EXIT_DISCOVERY`、`EXIT_DIRECT`、`EXIT_POOL`、`EXIT_LEASE` 等标明其余退出阶段。
+固定镜像审计的节点监听起点为容器内 `12000`，避开常见出站临时端口范围，宿主仍只映射管理和池端口。
 它们不是节点质量结论；`EXIT_CLEANUP` 仅表示子进程在清理阶段失败，区别于最终清理状态未知。
 错误码不是当前 writer 的状态，也不授权重试；仍须核对协调记录。不会公开审计日志、订阅 URL 或响应正文。
 
@@ -51,7 +53,8 @@ Aggregator 和 Guest 发布审计启用 `--confirm-unproven`。初检已完成�
 NAS 对受管 `proxy_runtime_node_*` 的直连 IPv4 VMess、VLESS、Shadowsocks 节点，若前两个
 探测目标都在拨同一个配置端点时发生 TCP 超时，本轮即按超时失败，不再切换目标重复拨号。
 可从 `upstream TCP dial timed out twice` 区分这类失败。域名、绕行、握手、目标响应错误及无法
-确定拨号端点的超时不适用。下轮复探和失效判定不变，不据此删除云端节点。
+确定拨号端点的超时不适用。连续多轮确认后仅在本机[分级暂缓复测](../docs/routing.md#selection-diagnostics)，
+不据此删除云端节点，也不向云端发送节点标识或错误。
 
 ### Guest 重新审计
 

@@ -1,9 +1,11 @@
 from unittest.mock import Mock, patch
 
 from scripts.easyproxy_source_audit_probe import (
+    AuditContainerExited,
     discover_directly_usable_nodes,
     management_headers,
     probe_http_proxy,
+    stopped_container_exit_code,
     wait_management_ready,
 )
 from scripts.easyproxy_source_audit_support import build_config
@@ -173,6 +175,12 @@ def test_management_readiness_uses_bearer_auth():
     )
 
 
+def test_container_exit_requires_confirmed_stopped_state():
+    for status in ["true 1", "unknown 1", "false invalid", "false 1 extra", ""]:
+        with patch("scripts.easyproxy_source_audit_probe.subprocess.run", return_value=Mock(returncode=0, stdout=status)):
+            assert stopped_container_exit_code("audit-container") is None
+
+
 def test_management_readiness_fails_when_container_exits():
     inspect = Mock(returncode=0, stdout="false 1\n")
 
@@ -190,7 +198,7 @@ def test_management_readiness_fails_when_container_exits():
                 "audit-secret",
                 container_name="audit-container",
             )
-        except RuntimeError as exc:
+        except AuditContainerExited as exc:
             assert str(exc) == (
                 "container audit-container exited with code 1 before management API became ready"
             )

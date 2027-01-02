@@ -34,6 +34,10 @@ func classifyProbeTaskPriority(e *entry) probeTaskPriority {
 		return probeTaskPriority{tier: 0, latencyNs: latencyNs}
 	case !e.initialCheckDone:
 		return probeTaskPriority{tier: 1, latencyNs: latencyNs}
+	case e.fixedDialStreak >= 2 && e.active.Load() == 0 && e.currentDialEvidenceLocked():
+		// Leave room for recoverable failures before spending workers on
+		// repeatedly unreachable upstreams. This never removes a task.
+		return probeTaskPriority{tier: 3, latencyNs: latencyNs}
 	default:
 		return probeTaskPriority{tier: 2, latencyNs: latencyNs}
 	}

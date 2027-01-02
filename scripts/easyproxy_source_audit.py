@@ -18,15 +18,16 @@ try:
     from .easyproxy_audit_args import PRIVATE_NODE_PORT_BASE, parse_args, private_probe_progress
     from .easyproxy_audit_state import AuditState
     from .easyproxy_audit_image import inspect_image
-    from .easyproxy_audit_lifecycle import AuditContainer
+    from .easyproxy_audit_lifecycle import AuditContainer, write_start_diagnostic
 except ImportError:
     from easyproxy_audit_args import PRIVATE_NODE_PORT_BASE, parse_args, private_probe_progress
     from easyproxy_audit_state import AuditState
     from easyproxy_audit_image import inspect_image
-    from easyproxy_audit_lifecycle import AuditContainer
+    from easyproxy_audit_lifecycle import AuditContainer, write_start_diagnostic
 
 try:
     from .easyproxy_source_audit_probe import (
+        AuditContainerExited,
         checkout_proxy_lease, collect_container_networks, collect_direct_probe_candidates,
         discover_directly_usable_nodes,
         fetch_nodes_and_source_sync,
@@ -41,16 +42,15 @@ try:
         REPO_ROOT,
         build_config,
         ensure_docker, ensure_docker_network, ensure_image,
-        get_free_port,
-        get_free_port_range_start,
+        get_free_port, get_free_port_range_start,
         load_connectors, load_proxy_uris,
-        load_policy,
-        normalize_list,
+        load_policy, normalize_list,
         run,
         write_json_file,
     )
 except ImportError:
     from easyproxy_source_audit_probe import (
+        AuditContainerExited,
         checkout_proxy_lease, collect_container_networks, collect_direct_probe_candidates,
         discover_directly_usable_nodes,
         fetch_nodes_and_source_sync,
@@ -65,11 +65,9 @@ except ImportError:
         REPO_ROOT,
         build_config,
         ensure_docker, ensure_docker_network, ensure_image,
-        get_free_port,
-        get_free_port_range_start,
+        get_free_port, get_free_port_range_start,
         load_connectors, load_proxy_uris,
-        load_policy,
-        normalize_list,
+        load_policy, normalize_list,
         run,
         write_json_file,
     )
@@ -117,7 +115,10 @@ def main() -> int:
             raise ValueError("EASYPROXY_AUDIT_IMAGE_IDENTITY")
         image_identity = inspect_image(args.expected_image_id, args.expected_source_sha)
     effective_image = args.expected_image_id or ensure_image(args.image, args.build_if_missing, args.audit_id)
-    multi_port_base = (PRIVATE_NODE_PORT_BASE if args.sources_stdin else
+    # Pinned SBA audits also publish only the API and pool. A host-side check
+    # of 81 ports cannot protect hundreds of in-container listeners from the
+    # container's ephemeral outbound sockets.
+    multi_port_base = (PRIVATE_NODE_PORT_BASE if args.sources_stdin or image_identity is not None else
                        get_free_port_range_start(34000 + random.randint(0, 20) * 100, 81))
     management_password = secrets.token_urlsafe(32)
     config_payload = build_config(
@@ -151,6 +152,7 @@ def main() -> int:
     elif not owned_state:
         stop_container(container_name)
 
+    summary_path = Path(args.output_path) if args.output_path.strip() else artifact_dir / "summary.json"
     try:
         if args.docker_network_name.strip():
             ensure_docker_network(args.docker_network_name.strip())
@@ -191,13 +193,14 @@ def main() -> int:
     except BaseException:
         try:
             if lifecycle:
-                cleanup_attempted = True
                 lifecycle.cleanup()
+                if args.output_path.strip():
+                    write_start_diagnostic(summary_path, args.audit_id, effective_image, container_name)
         finally:
             config_path.unlink(missing_ok=True)
         raise
 
-    summary_path = Path(args.output_path) if args.output_path.strip() else artifact_dir / "summary.json"
+    container_networks = []
     failure_stage = "management-ready"
     try:
         if image_identity is not None:
@@ -455,6 +458,8 @@ def main() -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
+        if failure_stage == "management-ready" and isinstance(exc, AuditContainerExited):
+            failure_stage = "container-exited"
         if args.sources_stdin:
             print(f"runtime stage: {failure_stage}", file=sys.stderr)
         expected_negative = owned_state is not None and isinstance(exc, AuditProbeUnavailable)
@@ -467,7 +472,8 @@ def main() -> int:
             "management_base_url": f"http://127.0.0.1:{management_port}",
             "pool_proxy_url": f"http://127.0.0.1:{pool_port}",
             "docker_network_name": args.docker_network_name.strip(),
-            "docker_networks": collect_container_networks(container_name),
+            # Don't mask the original failure with a second docker inspect.
+            "docker_networks": container_networks,
             "dns_servers": dns_servers,
             "nodes": {
                 "total_nodes": int((last_nodes or {}).get("total_nodes") or 0) if 'last_nodes' in locals() else 0,

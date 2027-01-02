@@ -27,6 +27,7 @@ PROMOTION_REASONS = frozenset({"IDENTITY", "AUDIT", "AUDIT_IMAGE", "AUDIT_CLEANU
     "COORDINATION_OWNERSHIP", "COORDINATION_STAGE_ALREADY_ATTEMPTED", "COORDINATION_STAGE_UNKNOWN"})
 # 审计的公开分类与是否能释放 writer 无关；后者仍由清理证明决定。
 AUDIT_EXIT_STAGES = {
+    "container-start": "EXIT_START", "container-exited": "EXIT_EARLY_STOP",
     "image-identity": "EXIT_IMAGE", "management-ready": "EXIT_MANAGEMENT", "scenario-ready": "EXIT_SCENARIO",
     "node-discovery": "EXIT_DISCOVERY", "direct-probe": "EXIT_DIRECT", "pool-probe": "EXIT_POOL",
     "lease-probe": "EXIT_LEASE", "validation": "EXIT_VALIDATION", "container-cleanup": "EXIT_CLEANUP",

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"easy_proxies/internal/config"
 )
 
 // Keep the default debug view independent of the detailed node dump. Neither
@@ -48,6 +50,7 @@ func unavailableCause(s Snapshot) string {
 }
 
 type debugNodeHealth struct {
+	Aggregator         *localReachability             `json:"aggregator_local,omitempty"`
 	Total              int                            `json:"total"`
 	EffectiveAvailable int                            `json:"effective_available"`
 	Pending            int                            `json:"pending"`
@@ -83,6 +86,12 @@ func (m *Manager) debugNodeHealth() debugNodeHealth {
 	counts := debugNodeHealth{ByProtocol: map[string]debugProtocolHealth{"hysteria2": {}, "tuic": {}}}
 	for _, e := range m.entriesSnapshot() {
 		snap := e.snapshotWithTimeline(false)
+		if config.IsManagedRuntimeNode(snap.SourceKind, snap.SourceRef) {
+			if counts.Aggregator == nil {
+				counts.Aggregator = new(localReachability)
+			}
+			counts.Aggregator.add(snap)
+		}
 		family := strings.ToLower(strings.TrimSpace(snap.ProtocolFamily))
 		switch family {
 		case "hysteria2", "tuic", "ss", "vmess", "vless", "trojan", "anytls", "wireguard", "http", "https", "socks", "socks5":

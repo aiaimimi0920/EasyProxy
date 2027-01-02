@@ -127,6 +127,10 @@ func (e *entry) snapshotWithTimeline(includeTimeline bool) Snapshot {
 	snap.EffectiveAvailable = effectiveAvailable
 	snap.TrafficProvenUsable = trafficProvenUsable
 	snap.AvailabilitySource = availabilitySource
+	if e.currentDialEvidenceLocked() {
+		snap.fixedDialStreak = e.fixedDialStreak
+		snap.dialDeferred = e.dialDeferred
+	}
 
 	if !e.firstSeenAt.IsZero() {
 		uptime := now.Sub(e.firstSeenAt)
@@ -217,6 +221,7 @@ func (e *entry) recordFailure(err error, destination string) {
 	// invalidate probe health. A confirmed upstream authentication rejection is
 	// different: no destination is usable until a fresh probe proves recovery.
 	if errors.Is(err, ErrUpstreamAuthenticationRequired) {
+		e.resetTimeoutsLocked()
 		e.upstreamAuthFailed = true
 		e.available = false
 		e.initialCheckDone = true
@@ -246,7 +251,7 @@ func (e *entry) recordSuccess(destination string) {
 	now := time.Now()
 	e.eventSeq++
 	e.lastTrafficSeq = e.eventSeq
-	e.probeTimeouts = 0
+	e.resetTimeoutsLocked()
 	e.success++
 	e.trafficSuccess++
 	e.lastOK = now
@@ -265,7 +270,7 @@ func (e *entry) recordSuccessWithLatency(latency time.Duration) {
 	e.lastError = ""
 	e.lastOK = now
 	e.lastProbeAt = now
-	e.probeTimeouts = 0
+	e.resetTimeoutsLocked()
 	e.lastProbeOK = now
 	e.lastProbe = latency
 	e.recordProbeMetricLocked(now, latency)
@@ -463,7 +468,7 @@ func (e *entry) restorePersistedState(state PersistedState) {
 		e.eventSeq = 1
 	}
 	e.lastProbeAt = state.LastProbeAt
-	e.probeTimeouts = 0
+	e.resetTimeoutsLocked()
 	e.lastProbeOK = state.LastProbeSuccessAt
 	e.available = state.Available
 	e.initialCheckDone = state.InitialCheckDone

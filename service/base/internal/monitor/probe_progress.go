@@ -47,6 +47,10 @@ func (p *ProbeProgress) Failed(err error) {
 
 var errMixedProbe = errors.New("prior non-timeout probe failure")
 
+// ErrRepeatedUpstreamDialTimeout requires two TCP dial timeouts against the
+// same configured, direct first hop. Never infer it from upstream error text.
+var ErrRepeatedUpstreamDialTimeout = errors.New("upstream TCP dial timed out twice")
+
 func (p *ProbeProgress) deadlineError() error {
 	labels := [...]string{"", "dial", "local dial", "proxy CONNECT", "tls handshake", "http probe", "warm http probe"}
 	err := context.DeadlineExceeded

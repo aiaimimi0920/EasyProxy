@@ -1,6 +1,7 @@
 """审计摘要的日志白名单，不转发异常文本、地址或节点凭据。"""
 
 FAILURE_STAGES = frozenset({
+    'container-start', 'container-exited',
     'management-ready', 'scenario-ready', 'node-discovery', 'direct-probe',
     'pool-probe', 'lease-probe', 'validation', 'summary-write',
 })

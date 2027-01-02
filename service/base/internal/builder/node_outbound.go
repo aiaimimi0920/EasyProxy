@@ -89,8 +89,7 @@ func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound
 // Only a fixed, direct TCP upstream can prove that switching the probe
 // destination would redial the same socket. Use the parsed outbound, not the URI.
 func fixedProbeEndpoint(node config.NodeConfig, outbound option.Outbound) netip.AddrPort {
-	id, managed := strings.CutPrefix(node.SourceRef, "manifest:proxy_runtime_node_")
-	if node.SourceKind != "proxy_uri" || !managed || id == "" || strings.Trim(id, "0123456789") != "" {
+	if !config.IsManagedRuntimeNode(node.SourceKind, node.SourceRef) {
 		return netip.AddrPort{}
 	}
 	switch outbound.Type {

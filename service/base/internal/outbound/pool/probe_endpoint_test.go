@@ -68,6 +68,9 @@ func TestFixedEndpointDialRetryBudget(t *testing.T) {
 			if o.calls != tc.want {
 				t.Fatalf("got %d dials, want %d: %v", o.calls, tc.want, err)
 			}
+			if errors.Is(err, monitor.ErrRepeatedUpstreamDialTimeout) != (tc.name == "same upstream twice") {
+				t.Fatal("incorrect first-hop evidence", err)
+			}
 			switch {
 			case tc.second == monitor.ErrUpstreamAuthenticationRequired:
 				if !errors.Is(err, tc.second) {

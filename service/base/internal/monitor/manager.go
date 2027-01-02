@@ -149,6 +149,8 @@ type Snapshot struct {
 	TrafficSuccessSeq         int64           `json:"-"`
 	FailureSeq                int64           `json:"-"`
 	Timeline                  []TimelineEvent `json:"timeline,omitempty"`
+	fixedDialStreak           int
+	dialDeferred              bool
 }
 
 // PersistedState carries node runtime state restored from durable storage.
@@ -278,6 +280,9 @@ type entry struct {
 	lastProbeSeq       uint64
 	timeoutEpoch       uint64
 	probeTimeouts      int
+	fixedDialStreak    int
+	fixedDialGen       Generation
+	dialDeferred       bool
 	trafficSuccess     int64
 	active             atomic.Int32
 	totalUpload        atomic.Int64

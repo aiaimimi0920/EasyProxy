@@ -6,6 +6,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+
+def write_start_diagnostic(path: Path, audit_id: str, image_id: str, name: str) -> None:
+    # Diagnostic only. No promotion receipt or cleanup proof.
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump({"audit_id": audit_id, "validated_image": image_id,
+                       "container_name": name, "failure_stage": "container-start",
+                       "container_cleanup_confirmed": False}, stream)
+    except OSError as diagnostic_error:
+        print(f"audit start diagnostic unavailable: {type(diagnostic_error).__name__}", file=sys.stderr)
 
 
 class AuditContainer:

@@ -32,6 +32,7 @@ def owner(tmp_path):
 
 @pytest.mark.parametrize("change, reason", [
     ({}, "EXIT_DIRECT"), ({"failure_stage": "management-ready"}, "EXIT_MANAGEMENT"),
+    ({"failure_stage": "container-start"}, "EXIT_START"), ({"failure_stage": "container-exited"}, "EXIT_EARLY_STOP"),
     ({"failure_stage": "direct-probe private"}, "PROCESS_EXIT"), ({"failure_stage": []}, "PROCESS_EXIT"),
     ({"audit_id": "other"}, "PROCESS_EXIT"), ({"validated_image": "other"}, "PROCESS_EXIT"),
     ({"container_name": "other"}, "PROCESS_EXIT"),
@@ -191,6 +192,29 @@ def test_created_but_failed_docker_start_is_cleaned_once(tmp_path, monkeypatch):
             cli.main()
     lifecycle.cleanup.assert_called_once()
     assert not (tmp_path / "summary.json").exists() and not (tmp_path / "config.yaml").exists()
+
+
+@pytest.mark.parametrize("reason", ["EXIT_START", "EXIT_EARLY_STOP"])
+def test_pinned_audit_startup_diagnostic_is_not_a_receipt(tmp_path, monkeypatch, reason):
+    lifecycle = Mock(spec=AuditContainer)
+    lifecycle.label_args.return_value = []
+    summary = tmp_path / "audit.private.json"
+    with ExitStack() as stack:
+        configure_cli(stack, tmp_path, monkeypatch, lifecycle)
+        sys.argv.extend(["--output-path", str(summary)])
+        cli.get_free_port_range_start.side_effect = AssertionError("host port range")
+        cli.collect_container_networks.side_effect = AssertionError("second inspect")
+        run = stack.enter_context(patch.object(cli, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")))
+        if reason == "EXIT_START":
+            run.side_effect = RuntimeError("fixture error")
+        else:
+            cli.wait_management_ready.side_effect = cli.AuditContainerExited("fixture error")
+        with pytest.raises(RuntimeError, match="fixture error"):
+            cli.main()
+        assert cli.build_config.call_args.kwargs["multi_port_base"] == 12000
+    assert audit_runner._exit_reason(tmp_path, owner(tmp_path)) == reason
+    assert json.loads(summary.read_text())["container_cleanup_confirmed"] is False
+    lifecycle.cleanup.assert_called_once()
 
 
 def test_promotion_rejects_old_receipt_without_cleanup_proof(monkeypatch):
